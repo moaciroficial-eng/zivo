@@ -337,6 +337,10 @@ export default function WhatsAppClient({ user, initialContatos }: Props) {
   // pelo wamid (message_id) quando necessário. null = buscou e não achou.
   const [citacoesExternas, setCitacoesExternas] = useState<Map<string, Mensagem | null>>(new Map())
   const citacaoExternaFetchedRef = useRef<Set<string>>(new Set())
+  // Quando a citação não é achada no histórico (ex.: resposta a um template de
+  // disparo cujo wamid não foi salvo), tenta achar o NOME do template pra
+  // mostrar "Template: <nome>" em vez de "Mensagem original não encontrada".
+  const [templateNomePorCtxId, setTemplateNomePorCtxId] = useState<Map<string, string | null>>(new Map())
 
   const selectedContato = contatos.find(c => c.id === selectedId) ?? null
   const clientesPorId = useMemo(() => new Map(clientes.map(c => [c.id, c])), [clientes])
@@ -442,7 +446,26 @@ export default function WhatsAppClient({ user, initialContatos }: Props) {
         .eq('message_id', ctxId)
         .maybeSingle()
         .then(
-          ({ data }) => setCitacoesExternas(prev => new Map(prev).set(ctxId, (data as Mensagem | null) ?? null)),
+          ({ data }) => {
+            setCitacoesExternas(prev => new Map(prev).set(ctxId, (data as Mensagem | null) ?? null))
+            if (data) return
+            // Não achou no histórico de mensagens -- pode ser um template de
+            // disparo cujo wamid não foi gravado na conversa (ex.: cliente sem
+            // contato ainda na hora do envio). Tenta pelo registro do disparo.
+            supabase
+              .from('disparo_template_envios')
+              .select('disparo_templates(template_name)')
+              .eq('message_id', ctxId)
+              .maybeSingle()
+              .then(
+                ({ data: envio }) => {
+                  const nome = (envio as { disparo_templates?: { template_name?: string } | null } | null)
+                    ?.disparo_templates?.template_name ?? null
+                  setTemplateNomePorCtxId(prev => new Map(prev).set(ctxId, nome))
+                },
+                () => setTemplateNomePorCtxId(prev => new Map(prev).set(ctxId, null)),
+              )
+          },
           () => setCitacoesExternas(prev => new Map(prev).set(ctxId, null)),
         )
     }
@@ -2054,9 +2077,14 @@ export default function WhatsAppClient({ user, initialContatos }: Props) {
                   const citadaExterna = !citadaLocal && ctxId ? citacoesExternas.get(ctxId) : undefined
                   const citada = citadaLocal ?? citadaExterna ?? undefined
                   const citacaoPerdida = !!ctxId && !citada && citacoesExternas.has(ctxId) && citacoesExternas.get(ctxId) === null
+                  const templateNomeCitado = ctxId ? templateNomePorCtxId.get(ctxId) : undefined
 
                   const placeholders = ['📷 Imagem', '🎵 Áudio', '🎥 Vídeo', '🎯 Figurinha', '📄 Documento']
                   const mostrarTexto = !!m.conteudo && !placeholders.includes(m.conteudo) && m.tipo !== 'documento'
+
+                  /* Toque em botão de quick-reply de template (disparo/campanha) --
+                     mostra "👆 Tocou em: <texto>" em vez do texto puro do botão. */
+                  const botaoTocado = (raw?.button as Record<string, unknown> | undefined)?.text as string | undefined
 
                   /* Produto identificado nessa foto (qualquer direção) -- habilita o "+ Carrinho" */
                   const produtoDaFoto = m.tipo === 'imagem' ? produtoCitado.get(m.id) : undefined
@@ -2133,7 +2161,9 @@ export default function WhatsAppClient({ user, initialContatos }: Props) {
                         {/* Citou uma mensagem que não achamos (fora da janela carregada, ou de antes do wamid real) */}
                         {citacaoPerdida && (
                           <div className={`mx-1.5 mt-1.5 px-2 py-1 rounded-lg border-l-2 border-zinc-500/50 ${enviada ? 'bg-black/15' : 'bg-black/25'}`}>
-                            <span className="block text-[11px] italic opacity-60">Mensagem original não encontrada</span>
+                            <span className="block text-[11px] italic opacity-60">
+                              {templateNomeCitado ? `Template: ${templateNomeCitado}` : 'Mensagem original não encontrada'}
+                            </span>
                           </div>
                         )}
 
@@ -2232,7 +2262,9 @@ export default function WhatsAppClient({ user, initialContatos }: Props) {
                         {/* Texto / legenda */}
                         <div className="px-3 py-2">
                           {mostrarTexto && (
-                            <p className="whitespace-pre-wrap break-words leading-snug">{m.conteudo}</p>
+                            <p className="whitespace-pre-wrap break-words leading-snug">
+                              {botaoTocado ? <>👆 Tocou em: <span className="font-semibold">{botaoTocado}</span></> : m.conteudo}
+                            </p>
                           )}
                           <div className={`flex items-center justify-end gap-1 mt-0.5 text-[10px] ${enviada ? 'text-[#E0B36A]' : 'text-zinc-500'}`}>
                             {fmtTime(m.timestamp)}
