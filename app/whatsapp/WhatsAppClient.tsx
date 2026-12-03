@@ -55,6 +55,7 @@ type Mensagem = {
 type Props = {
   user: { id: string; email: string }
   initialContatos: Contato[]
+  leadsQuentes?: Record<string, string>
 }
 
 type ProdutoFoto = {
@@ -214,7 +215,7 @@ function urlBase64ToArrayBuffer(base64: string): ArrayBuffer {
   return buffer
 }
 
-export default function WhatsAppClient({ user, initialContatos }: Props) {
+export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {} }: Props) {
   const supabase = createClient()
   const [contatos, setContatos] = useState<Contato[]>(initialContatos)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -1744,10 +1745,13 @@ export default function WhatsAppClient({ user, initialContatos }: Props) {
     setView('chat')
   }
 
-  const filtered = contatos.filter(c =>
-    nomeExibicao(c).toLowerCase().includes(search.toLowerCase()) ||
-    c.phone.includes(search)
-  )
+  const filtered = contatos
+    .filter(c =>
+      nomeExibicao(c).toLowerCase().includes(search.toLowerCase()) ||
+      c.phone.includes(search)
+    )
+    // Lead quente (tocou "Quero ver" num template) sempre no topo
+    .sort((a, b) => (leadsQuentes[b.id] ? 1 : 0) - (leadsQuentes[a.id] ? 1 : 0))
 
   return (
     <div className="flex flex-col bg-[#09090b] text-white overflow-hidden h-[calc(100dvh-3.25rem)] lg:h-screen">
@@ -1902,6 +1906,9 @@ export default function WhatsAppClient({ user, initialContatos }: Props) {
                       <span className="text-sm font-medium truncate">{nomeExibicao(c)}</span>
                       {c.lead_qualificado && (
                         <span title="Lead qualificado" className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-[#16151A] bg-[#C79A54] rounded px-1 py-0.5">Lead</span>
+                      )}
+                      {leadsQuentes[c.id] && (
+                        <span title={`Tocou em "${leadsQuentes[c.id]}"`} className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-white bg-orange-600 rounded px-1 py-0.5">🔥 Lead quente</span>
                       )}
                     </span>
                     <span className="text-[10px] text-zinc-500 shrink-0">{fmtTime(c.ultima_mensagem_at)}</span>

@@ -16,10 +16,32 @@ export default async function WhatsAppPage() {
     .eq('user_id', user.id)
     .order('ultima_mensagem_at', { ascending: false, nullsFirst: false })
 
+  /* "Lead quente": tocou num botão de interesse (ex.: "Quero ver") de um
+     template de disparo/campanha, nos últimos 7 dias. Lista de termos fácil
+     de estender quando outro template usar outro texto de botão. */
+  const TERMOS_INTERESSE = ['quero ver']
+  const normalizar = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim()
+  const seteDiasAtras = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+  const { data: botoesRecentes } = await supabase
+    .from('whatsapp_mensagens')
+    .select('contato_id, raw')
+    .eq('user_id', user.id)
+    .eq('direcao', 'recebida')
+    .gte('timestamp', seteDiasAtras)
+    .not('raw->button', 'is', null)
+
+  const leadsQuentes: Record<string, string> = {}
+  for (const m of (botoesRecentes ?? []) as { contato_id: string | null; raw: Record<string, unknown> | null }[]) {
+    if (!m.contato_id) continue
+    const texto = (m.raw?.button as Record<string, unknown> | undefined)?.text as string | undefined
+    if (texto && TERMOS_INTERESSE.includes(normalizar(texto))) leadsQuentes[m.contato_id] = texto
+  }
+
   return (
     <WhatsAppClient
       user={{ id: user.id, email: user.email ?? '' }}
       initialContatos={contatos ?? []}
+      leadsQuentes={leadsQuentes}
     />
   )
 }
