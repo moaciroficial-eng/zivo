@@ -158,28 +158,48 @@ export async function enviarTemplateDisparo(admin: any, opts: {
   userId: string
   phone: string
   contatoId: string | null
+  clienteId?: string | null
+  nome?: string | null
   templateName: string
   variaveis: string[]
   bodyText?: string
   creds?: WhatsAppCreds
-}): Promise<{ ok: boolean; messageId?: string; erro?: string }> {
+}): Promise<{ ok: boolean; messageId?: string; erro?: string; contatoId?: string | null }> {
   try {
     const { messageId } = await sendWhatsAppTemplate({
       phone: opts.phone, templateName: opts.templateName, variaveis: opts.variaveis,
       creds: opts.creds, userId: opts.userId,
     })
-    if (opts.contatoId) {
+
+    /* Garante um whatsapp_contatos mesmo pra quem nunca mandou mensagem antes
+       (comum em disparo pra cliente novo) -- sem isso o histórico do envio não
+       é salvo, e quando o cliente responde (ex.: toca um botão do template), a
+       citação não acha a mensagem original ("Mensagem original não encontrada"). */
+    let contatoId = opts.contatoId
+    if (!contatoId) {
+      try {
+        const { data: contato } = await admin.from('whatsapp_contatos')
+          .upsert(
+            { user_id: opts.userId, phone: opts.phone, nome: opts.nome || 'Cliente', cliente_id: opts.clienteId || null, funil_etapa: opts.clienteId ? 'fundo' : 'topo', nao_lidas: 0 },
+            { onConflict: 'user_id,phone', ignoreDuplicates: false },
+          )
+          .select('id').single()
+        contatoId = contato?.id ?? null
+      } catch { /* sem contato -- o envio em si já foi feito, só não salva o histórico */ }
+    }
+
+    if (contatoId) {
       const timestamp = new Date().toISOString()
       try {
         await admin.from('whatsapp_mensagens').insert({
-          user_id: opts.userId, contato_id: opts.contatoId, message_id: messageId ?? null,
+          user_id: opts.userId, contato_id: contatoId, message_id: messageId ?? null,
           direcao: 'enviada', tipo: 'texto', conteudo: renderTemplateTexto(opts.bodyText, opts.variaveis),
           status: 'enviada', timestamp, raw: { origem: 'ia', via: 'template', disparo: true },
         })
-        await admin.from('whatsapp_contatos').update({ ultima_mensagem_at: timestamp }).eq('id', opts.contatoId)
+        await admin.from('whatsapp_contatos').update({ ultima_mensagem_at: timestamp }).eq('id', contatoId)
       } catch { /* histórico é secundário */ }
     }
-    return { ok: true, messageId }
+    return { ok: true, messageId, contatoId }
   } catch (e) {
     return { ok: false, erro: e instanceof Error ? e.message : String(e) }
   }
@@ -202,21 +222,24 @@ export async function processarLoteDisparo(admin: any, disparoId: string, creds:
   const extras = (disparo.variaveis_extra ?? {}) as { bodyText?: string }
 
   const { data: pendentes } = await admin.from('disparo_template_envios')
-    .select('id, contato_id, phone, variaveis').eq('disparo_id', disparoId).eq('status', 'pendente')
+    .select('id, contato_id, cliente_id, nome, phone, variaveis').eq('disparo_id', disparoId).eq('status', 'pendente')
     .order('created_at', { ascending: true }).limit(limite)
 
-  const lista = (pendentes ?? []) as { id: string; contato_id: string | null; phone: string; variaveis: string[] }[]
+  const lista = (pendentes ?? []) as { id: string; contato_id: string | null; cliente_id: string | null; nome: string | null; phone: string; variaveis: string[] }[]
   let enviados = 0, falhas = 0
 
   for (const envio of lista) {
     const r = await enviarTemplateDisparo(admin, {
       userId: disparo.user_id, phone: envio.phone, contatoId: envio.contato_id,
+      clienteId: envio.cliente_id, nome: envio.nome,
       templateName: disparo.template_name, variaveis: envio.variaveis ?? [], bodyText: extras.bodyText, creds,
     })
     if (r.ok) {
       enviados++
       await admin.from('disparo_template_envios').update({
-        status: 'enviado', message_id: r.messageId ?? null, updated_at: new Date().toISOString(),
+        status: 'enviado', message_id: r.messageId ?? null,
+        ...(r.contatoId && !envio.contato_id ? { contato_id: r.contatoId } : {}),
+        updated_at: new Date().toISOString(),
       }).eq('id', envio.id)
     } else {
       falhas++
