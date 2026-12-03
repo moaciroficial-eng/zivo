@@ -134,6 +134,19 @@ function normalizarMensagem(m: MetaMessage, nomeContato: string | null): Record<
       base.reaction = { emoji: r?.emoji ?? '', messageId: r?.message_id ?? null }
       break
     }
+    case 'button': {
+      /* Toque num botão de QUICK REPLY de TEMPLATE (disparo/campanha) --
+         diferente do 'interactive' acima (botão/lista que A GENTE manda na
+         conversa). A Meta só manda o texto do botão + um payload livre
+         (definido na hora de criar o template), sem id pra casar contra
+         opções -- guardamos os dois crus em base.button pro histórico e pra
+         UI mostrar "👆 Tocou em: <texto>". */
+      const b = m.button as Record<string, unknown> | undefined
+      const texto = (b?.text as string | undefined) ?? ''
+      base.text = { message: texto }
+      base.button = { text: texto || null, payload: (b?.payload as string | undefined) ?? null }
+      break
+    }
     case 'interactive': {
       /* Toque em botão ou linha de lista (ex.: fluxo de qualificação).
          Trata como texto comum (message = título) -- assim o mesmo parser
