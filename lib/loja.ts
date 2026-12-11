@@ -1,12 +1,13 @@
 import type { WhatsAppCreds } from '@/lib/whatsapp'
+import { destinoSemLojaIdentificada, fallbackLojaOriginalLigado } from '@/lib/seguranca'
 
 /* ══════════════════════════════════════════════════════════════
    MULTI-TENANT — resolução de loja
 
    Cada loja vive numa linha de loja_config (por user_id). Os crons
    iteram sobre todas as lojas ativas; o webhook resolve a loja da
-   mensagem que chegou. Credenciais de WhatsApp por loja, com
-   fallback pro env global (loja original / Moca).
+   mensagem que chegou. Credenciais de WhatsApp por loja; sem loja
+   identificada, para e registra erro (nunca chuta outra loja).
    ══════════════════════════════════════════════════════════════ */
 
 export type Loja = {
@@ -71,39 +72,43 @@ export async function getLoja(admin: any, userId: string): Promise<Loja | null> 
   const { data } = await admin.from('loja_config').select(COLS).eq('user_id', userId).maybeSingle()
   if (!data) return null
   const loja = mapLoja(data as LojaConfigRow)
-  /* ownerPhone com fallback pro env (loja original) */
-  if (!loja.ownerPhone) loja.ownerPhone = (process.env.OWNER_PHONE ?? '').replace(/\D/g, '')
+  /* ownerPhone do env é o telefone do dono da loja ORIGINAL: só pode
+     completar a própria loja original, nunca vazar pra outra loja. */
+  if (!loja.ownerPhone && userId === lojaOriginalUserId()) {
+    loja.ownerPhone = (process.env.OWNER_PHONE ?? '').replace(/\D/g, '')
+  }
   return loja
 }
 
 /* Resolve a loja pelo phone_number_id que a Meta manda no webhook
-   (a Meta diz qual dos MEUS números recebeu a mensagem). Fallback pro
-   env WHATSAPP_USER_ID (loja original). */
+   (a Meta diz qual dos MEUS números recebeu a mensagem). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function getLojaByMetaPhoneId(admin: any, phoneNumberId: string): Promise<Loja | null> {
   const { data } = await admin.from('loja_config').select(COLS).eq('meta_phone_number_id', phoneNumberId).maybeSingle()
   if (data) return mapLoja(data as LojaConfigRow)
-  const uid = lojaOriginalUserId()
-  return uid ? getLoja(admin, uid) : null
+  /* Número não casou com nenhuma loja: NÃO chutar a loja original —
+     mensagem de uma loja cairia no atendimento/dados de outra.
+     O fallback antigo só volta se for ligado explicitamente por env
+     (WHATSAPP_FALLBACK_LOJA_ORIGINAL=1), ex.: enquanto a loja original
+     ainda não gravou o meta_phone_number_id em loja_config. */
+  if (destinoSemLojaIdentificada(fallbackLojaOriginalLigado()) === 'fallback-explicito') {
+    const uid = lojaOriginalUserId()
+    return uid ? getLoja(admin, uid) : null
+  }
+  console.error('[loja] meta_phone_number_id sem loja correspondente; mensagem ignorada', { phoneNumberId })
+  return null
 }
 
-/* Todas as lojas com processamento ativo — os crons iteram sobre isso.
-   Se nenhuma loja tem config ainda, cai na loja original do env. */
+/* Todas as lojas com processamento ativo — os crons iteram sobre isso. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function lojasAtivas(admin: any): Promise<Loja[]> {
   const { data } = await admin.from('loja_config').select(COLS).neq('processamento_ativo', false).limit(500)
   const lojas = ((data ?? []) as LojaConfigRow[]).map(mapLoja)
   if (lojas.length > 0) return lojas
 
-  /* Fallback retrocompat: sem nenhuma loja configurada, usa o env */
-  const uid = lojaOriginalUserId()
-  if (!uid) return []
-  return [{
-    userId: uid,
-    nomeLoja: process.env.NOME_LOJA || 'a loja',
-    ownerPhone: (process.env.OWNER_PHONE ?? '').replace(/\D/g, ''),
-    creds: {},
-    atendimentoAtivo: true,
-    proativoAtivo: true,
-  }]
+  /* Sem nenhuma loja configurada, cron não roda pra loja inventada:
+     a loja sintética antiga (creds vazias) fazia rotina cair no env
+     global. Registra e para — configurar loja_config é o caminho. */
+  console.error('[loja] nenhuma loja ativa em loja_config; cron sem lojas para processar')
+  return []
 }

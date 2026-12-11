@@ -17,18 +17,32 @@ export async function POST(request: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false, erro: 'Não autorizado' }, { status: 401 })
 
-  const { phoneNumberId, accessToken } = await request.json() as {
+  const body = await request.json() as {
     phoneNumberId?: string; accessToken?: string
   }
-  if (!phoneNumberId?.trim() || !accessToken?.trim()) {
+  let phoneNumberId = body.phoneNumberId?.trim() ?? ''
+  let accessToken = body.accessToken?.trim() ?? ''
+
+  /* Sem token digitado, usa o token já salvo DESTA loja, lido no
+     servidor — assim a tela nunca precisa receber o segredo de volta. */
+  if (!accessToken || !phoneNumberId) {
+    const { data: cfg } = await supabase
+      .from('loja_config')
+      .select('meta_phone_number_id, meta_access_token')
+      .eq('user_id', user.id)
+      .maybeSingle()
+    if (!phoneNumberId) phoneNumberId = cfg?.meta_phone_number_id?.trim() ?? ''
+    if (!accessToken) accessToken = cfg?.meta_access_token?.trim() ?? ''
+  }
+  if (!phoneNumberId || !accessToken) {
     return NextResponse.json({ ok: false, erro: 'Preencha o Phone Number ID e o token.' })
   }
 
   try {
-    const url = `https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId.trim()}?fields=verified_name,display_phone_number`
+    const url = `https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}?fields=verified_name,display_phone_number`
     const res = await fetch(url, {
       cache: 'no-store',
-      headers: { Authorization: `Bearer ${accessToken.trim()}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
     })
     const data = await res.json().catch(() => ({}))
 

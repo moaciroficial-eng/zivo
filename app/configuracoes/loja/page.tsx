@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import LojaConfigClient from './LojaConfigClient'
+import { mascararSegredo } from '@/lib/seguranca'
 
 export const metadata: Metadata = { title: 'Configurações da Loja — Terny' }
 
@@ -16,5 +17,12 @@ export default async function LojaConfigPage() {
     .eq('user_id', user.id)
     .maybeSingle()
 
-  return <LojaConfigClient user={{ id: user.id, email: user.email ?? '' }} config={config ?? null} />
+  /* Token nunca vai inteiro pro navegador: a tela recebe só se existe
+     token salvo e a máscara (últimos 4). O valor fica no servidor/banco. */
+  const { meta_access_token, ...resto } = config ?? {}
+  const configSegura = config
+    ? { ...resto, meta_token_configurado: !!meta_access_token, meta_token_mascara: mascararSegredo(meta_access_token) }
+    : null
+
+  return <LojaConfigClient user={{ id: user.id, email: user.email ?? '' }} config={configSegura} />
 }

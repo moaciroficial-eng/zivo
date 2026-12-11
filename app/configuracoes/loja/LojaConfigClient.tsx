@@ -18,7 +18,8 @@ type Config = {
   whatsapp_provider: string | null
   meta_phone_number_id: string | null
   meta_waba_id: string | null
-  meta_access_token: string | null
+  meta_token_configurado: boolean
+  meta_token_mascara: string | null
   anotacoes_dono: string | null
 }
 
@@ -67,7 +68,11 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
   const [usaMeta, setUsaMeta]           = useState(config?.whatsapp_provider === 'meta')
   const [metaPhoneId, setMetaPhoneId]   = useState(config?.meta_phone_number_id ?? '')
   const [metaWabaId, setMetaWabaId]     = useState(config?.meta_waba_id ?? '')
-  const [metaToken, setMetaToken]       = useState(config?.meta_access_token ?? '')
+  /* Token salvo nunca vem pra tela: campo começa vazio e vazio/máscara
+     ao salvar significa "preserva o token que já está no servidor". */
+  const [metaToken, setMetaToken]       = useState('')
+  const temTokenSalvo = !!config?.meta_token_configurado
+  const mascaraToken = config?.meta_token_mascara ?? null
   const [testando, setTestando]         = useState(false)
   const [provisionando, setProvisionando] = useState(false)
 
@@ -99,7 +104,11 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
         whatsapp_provider: usaMeta ? 'meta' : 'zapi',
         meta_phone_number_id: usaMeta ? (metaPhoneId.trim() || null) : null,
         meta_waba_id: usaMeta ? (metaWabaId.trim() || null) : null,
-        meta_access_token: usaMeta ? (metaToken.trim() || null) : null,
+        /* Só grava token se digitou um novo. Vazio/máscara preserva o
+           salvo; trocar de provedor também não apaga a credencial. */
+        ...(usaMeta && metaToken.trim() && !metaToken.trim().startsWith('••••')
+          ? { meta_access_token: metaToken.trim() }
+          : {}),
       }, { onConflict: 'user_id' })
     setSaving(false)
     if (error) showToast('Erro ao salvar: ' + error.message, false)
@@ -107,7 +116,7 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
   }
 
   async function testarConexao() {
-    if (!metaPhoneId.trim() || !metaToken.trim()) {
+    if (!metaPhoneId.trim() || (!metaToken.trim() && !temTokenSalvo)) {
       showToast('Preencha o Phone Number ID e o token primeiro.', false)
       return
     }
@@ -290,11 +299,11 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
               Conexão WhatsApp (Meta)
             </h2>
             <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${
-              usaMeta && metaPhoneId && metaToken
+              usaMeta && metaPhoneId && (metaToken || temTokenSalvo)
                 ? 'text-[#00D4AA] border-[#00D4AA]/30 bg-[#00D4AA]/10'
                 : 'text-zinc-500 border-zinc-700 bg-zinc-800/40'
             }`}>
-              {usaMeta && metaPhoneId && metaToken ? 'Configurado' : 'Não conectado'}
+              {usaMeta && metaPhoneId && (metaToken || temTokenSalvo) ? 'Configurado' : 'Não conectado'}
             </span>
           </div>
 
@@ -330,8 +339,8 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
               </div>
               <div>
                 <label className={labelClass}>Token de acesso</label>
-                <input type="password" className={inputClass} value={metaToken} onChange={e => setMetaToken(e.target.value)} placeholder="Token permanente do sistema" />
-                <p className="text-xs text-zinc-600 mt-1">Use um token permanente (System User) — o token temporário expira em 24h.</p>
+                <input type="password" autoComplete="off" className={inputClass} value={metaToken} onChange={e => setMetaToken(e.target.value)} placeholder={temTokenSalvo ? `Token salvo (${mascaraToken ?? '••••'}) — deixe vazio para manter` : 'Token permanente do sistema'} />
+                <p className="text-xs text-zinc-600 mt-1">Use um token permanente (System User) — o token temporário expira em 24h. Por segurança o token salvo não é exibido; digite um novo só para trocar.</p>
               </div>
 
               <div className="flex gap-2">
