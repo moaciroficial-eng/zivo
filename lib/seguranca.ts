@@ -1,18 +1,22 @@
-import { timingSafeEqual } from 'node:crypto'
-
 /* Helpers puros de segurança — sem acesso a banco/rede, testáveis isolados.
    Usados pela rota de debug, pela tela de configurações (máscara de token)
-   e pela resolução de loja (fallback explícito). */
+   e pela resolução de loja (fallback explícito).
+   Sem import de módulo do Node de propósito: este arquivo é importado por
+   código de servidor e de página, e não pode quebrar bundle nenhum. */
 
-/* Compara dois segredos sem vazar tempo de comparação. Vazio nunca confere. */
+/* Compara dois segredos sem vazar tempo de comparação: percorre sempre o
+   comprimento inteiro e acumula a diferença, sem sair no primeiro erro.
+   Vazio nunca confere. */
 export function segredoConfere(recebido: string | null | undefined, esperado: string | null | undefined): boolean {
   const a = (recebido ?? '').trim()
   const b = (esperado ?? '').trim()
   if (!a || !b) return false
-  const ba = Buffer.from(a)
-  const bb = Buffer.from(b)
-  if (ba.length !== bb.length) return false
-  return timingSafeEqual(ba, bb)
+  let diferenca = a.length ^ b.length
+  const maior = Math.max(a.length, b.length)
+  for (let i = 0; i < maior; i++) {
+    diferenca |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0)
+  }
+  return diferenca === 0
 }
 
 /* Autorização de rota de debug pelo header Authorization: Bearer <segredo>,
