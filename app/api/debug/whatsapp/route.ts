@@ -1,12 +1,26 @@
 import { createClient } from '@supabase/supabase-js'
 import { NextResponse, type NextRequest } from 'next/server'
 import { getLoja, lojaOriginalUserId } from '@/lib/loja'
+import { createClient as createServerClient } from '@/lib/supabase/server'
+import { ehFundador } from '@/lib/fundador'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
 
 /* Diagnóstico do canal de WhatsApp — responde só BOOLEANOS e o nome do
    provedor, nunca token/credencial. Serve pra descobrir por que um envio
    caiu no provedor errado. */
 export async function GET(request: NextRequest) {
+  /* Diagnóstico interno: só fundador logado ou quem tem o WEBHOOK_SECRET
+     (mesmo padrão de app/api/debug/conversa). Esta rota lê contatos com
+     chave administrativa e pode disparar envio real — nunca pública. */
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.WEBHOOK_SECRET)) {
+    const supabase = await createServerClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user || !ehFundador(user.email)) {
+      return NextResponse.json({ ok: false, erro: 'não autorizado' }, { status: 401 })
+    }
+  }
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   const uid = lojaOriginalUserId()

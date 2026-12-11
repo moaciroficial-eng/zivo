@@ -30,17 +30,26 @@ export type WhatsAppCreds = ZapiCreds & {
   meta?: MetaCreds
 }
 
-function resolverCreds(creds?: ZapiCreds) {
-  const instance = creds?.instanceId?.trim() || INSTANCE
-  const token = creds?.token?.trim() || TOKEN
-  const clientToken = (creds?.clientToken ?? CLIENT_TOKEN)?.replace(/^﻿/, '').trim()
+/* Credencial do env global é da loja ORIGINAL. Ela só pode completar
+   envio do caminho legado (quem chama sem creds E sem userId, resolvido
+   pra loja original em credsPadrao). Loja identificada sem credencial
+   própria NUNCA envia pelo número de outra loja: falta credencial, para. */
+function resolverCreds(creds?: ZapiCreds, permitirEnvGlobal = false) {
+  const instance = creds?.instanceId?.trim() || (permitirEnvGlobal ? INSTANCE : undefined)
+  const token = creds?.token?.trim() || (permitirEnvGlobal ? TOKEN : undefined)
+  const clientToken = (creds?.clientToken ?? (permitirEnvGlobal ? CLIENT_TOKEN : undefined))?.replace(/^﻿/, '').trim()
   return { instance, token, clientToken }
 }
 
-function resolverMeta(meta?: MetaCreds) {
-  const phoneNumberId = meta?.phoneNumberId?.trim() || META_PHONE_ID
-  const accessToken = (meta?.accessToken ?? META_TOKEN)?.replace(/^﻿/, '').trim()
+function resolverMeta(meta?: MetaCreds, permitirEnvGlobal = false) {
+  const phoneNumberId = meta?.phoneNumberId?.trim() || (permitirEnvGlobal ? META_PHONE_ID : undefined)
+  const accessToken = (meta?.accessToken ?? (permitirEnvGlobal ? META_TOKEN : undefined))?.replace(/^﻿/, '').trim()
   return { phoneNumberId, accessToken }
+}
+
+/* true só no caminho legado: ninguém disse de qual loja é o envio. */
+function caminhoLegadoSemLoja(creds?: WhatsAppCreds, userId?: string): boolean {
+  return !creds && !userId
 }
 
 type SendOptions = { phone: string; message: string; creds?: WhatsAppCreds; userId?: string; contextMessageId?: string }
@@ -123,17 +132,19 @@ async function credsPara(userId?: string): Promise<WhatsAppCreds | undefined> {
 }
 
 export async function sendWhatsAppMessage({ phone, message, creds, userId, contextMessageId }: SendOptions): Promise<{ messageId?: string }> {
+  const legado = caminhoLegadoSemLoja(creds, userId)
   const efetivas = creds ?? await credsPara(userId)
-  const provider = efetivas?.provider || PROVIDER_GLOBAL
+  if (userId && !efetivas) throw new Error('WhatsApp não configurado para esta loja.')
+  const provider = efetivas?.provider || (legado ? PROVIDER_GLOBAL : 'meta')
   const number = normalizarTelefoneBR(phone)
-  if (provider === 'meta') return sendViaMeta(number, message, efetivas?.meta, contextMessageId)
-  return sendViaZapi(number, message, efetivas)
+  if (provider === 'meta') return sendViaMeta(number, message, efetivas?.meta, contextMessageId, legado)
+  return sendViaZapi(number, message, efetivas, legado)
 }
 
 /* Reage a uma mensagem com emoji (só Meta). emoji vazio remove a reação. */
 export async function reactWhatsApp({ phone, messageId, emoji, creds, userId }: { phone: string; messageId: string; emoji: string; creds?: WhatsAppCreds; userId?: string }): Promise<{ ok: boolean }> {
   const efetivas = creds ?? await credsPara(userId)
-  const { phoneNumberId, accessToken } = resolverMeta(efetivas?.meta)
+  const { phoneNumberId, accessToken } = resolverMeta(efetivas?.meta, caminhoLegadoSemLoja(creds, userId))
   if (!phoneNumberId || !accessToken) throw new Error('Meta WhatsApp não configurada.')
   const number = normalizarTelefoneBR(phone)
   const res = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/messages`, {
@@ -149,8 +160,8 @@ export async function reactWhatsApp({ phone, messageId, emoji, creds, userId }: 
 }
 
 /* ── Envio via Z-API (gateway não-oficial / legado) ─────────── */
-async function sendViaZapi(number: string, message: string, creds?: ZapiCreds): Promise<{ messageId?: string }> {
-  const { instance, token, clientToken } = resolverCreds(creds)
+async function sendViaZapi(number: string, message: string, creds?: ZapiCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
+  const { instance, token, clientToken } = resolverCreds(creds, permitirEnvGlobal)
   if (!instance || !token) {
     throw new Error('Z-API não configurada. Verifique ZAPI_INSTANCE_ID e ZAPI_TOKEN.')
   }
@@ -180,8 +191,8 @@ async function sendViaZapi(number: string, message: string, creds?: ZapiCreds): 
    Texto livre só funciona DENTRO da janela de 24h desde a última
    mensagem do cliente. Fora disso, a Meta rejeita — é preciso um
    template aprovado (ver sendWhatsAppTemplate). */
-async function sendViaMeta(number: string, message: string, meta?: MetaCreds, contextMessageId?: string): Promise<{ messageId?: string }> {
-  const { phoneNumberId, accessToken } = resolverMeta(meta)
+async function sendViaMeta(number: string, message: string, meta?: MetaCreds, contextMessageId?: string, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
+  const { phoneNumberId, accessToken } = resolverMeta(meta, permitirEnvGlobal)
   if (!phoneNumberId || !accessToken) {
     throw new Error('Meta WhatsApp não configurada. Verifique META_PHONE_NUMBER_ID e META_ACCESS_TOKEN.')
   }
@@ -221,15 +232,17 @@ async function sendViaMeta(number: string, message: string, meta?: MetaCreds, co
 export type ImageOptions = { phone: string; imageUrl: string; caption?: string; creds?: WhatsAppCreds; userId?: string }
 
 export async function sendWhatsAppImage({ phone, imageUrl, caption, creds, userId }: ImageOptions): Promise<{ messageId?: string }> {
+  const legado = caminhoLegadoSemLoja(creds, userId)
   const efetivas = creds ?? await credsPara(userId)
-  const provider = efetivas?.provider || PROVIDER_GLOBAL
+  if (userId && !efetivas) throw new Error('WhatsApp não configurado para esta loja.')
+  const provider = efetivas?.provider || (legado ? PROVIDER_GLOBAL : 'meta')
   const number = normalizarTelefoneBR(phone)
-  if (provider === 'meta') return sendViaMetaImage(number, imageUrl, caption, efetivas?.meta)
-  return sendViaZapiImage(number, imageUrl, caption, efetivas)
+  if (provider === 'meta') return sendViaMetaImage(number, imageUrl, caption, efetivas?.meta, legado)
+  return sendViaZapiImage(number, imageUrl, caption, efetivas, legado)
 }
 
-async function sendViaMetaImage(number: string, imageUrl: string, caption: string | undefined, meta?: MetaCreds): Promise<{ messageId?: string }> {
-  const { phoneNumberId, accessToken } = resolverMeta(meta)
+async function sendViaMetaImage(number: string, imageUrl: string, caption: string | undefined, meta?: MetaCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
+  const { phoneNumberId, accessToken } = resolverMeta(meta, permitirEnvGlobal)
   if (!phoneNumberId || !accessToken) throw new Error('Meta WhatsApp não configurada.')
   const res = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/messages`, {
     method: 'POST',
@@ -244,8 +257,8 @@ async function sendViaMetaImage(number: string, imageUrl: string, caption: strin
   return { messageId: data?.messages?.[0]?.id ?? undefined }
 }
 
-async function sendViaZapiImage(number: string, imageUrl: string, caption: string | undefined, creds?: ZapiCreds): Promise<{ messageId?: string }> {
-  const { instance, token, clientToken } = resolverCreds(creds)
+async function sendViaZapiImage(number: string, imageUrl: string, caption: string | undefined, creds?: ZapiCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
+  const { instance, token, clientToken } = resolverCreds(creds, permitirEnvGlobal)
   if (!instance || !token || !clientToken) throw new Error('Z-API não configurada.')
   const res = await fetch(`https://api.z-api.io/instances/${instance}/token/${token}/send-image`, {
     method: 'POST',
@@ -263,15 +276,17 @@ async function sendViaZapiImage(number: string, imageUrl: string, caption: strin
 export type VideoOptions = { phone: string; videoUrl: string; caption?: string; creds?: WhatsAppCreds; userId?: string }
 
 export async function sendWhatsAppVideo({ phone, videoUrl, caption, creds, userId }: VideoOptions): Promise<{ messageId?: string }> {
+  const legado = caminhoLegadoSemLoja(creds, userId)
   const efetivas = creds ?? await credsPara(userId)
-  const provider = efetivas?.provider || PROVIDER_GLOBAL
+  if (userId && !efetivas) throw new Error('WhatsApp não configurado para esta loja.')
+  const provider = efetivas?.provider || (legado ? PROVIDER_GLOBAL : 'meta')
   const number = normalizarTelefoneBR(phone)
-  if (provider === 'meta') return sendViaMetaVideo(number, videoUrl, caption, efetivas?.meta)
-  return sendViaZapiVideo(number, videoUrl, caption, efetivas)
+  if (provider === 'meta') return sendViaMetaVideo(number, videoUrl, caption, efetivas?.meta, legado)
+  return sendViaZapiVideo(number, videoUrl, caption, efetivas, legado)
 }
 
-async function sendViaMetaVideo(number: string, videoUrl: string, caption: string | undefined, meta?: MetaCreds): Promise<{ messageId?: string }> {
-  const { phoneNumberId, accessToken } = resolverMeta(meta)
+async function sendViaMetaVideo(number: string, videoUrl: string, caption: string | undefined, meta?: MetaCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
+  const { phoneNumberId, accessToken } = resolverMeta(meta, permitirEnvGlobal)
   if (!phoneNumberId || !accessToken) throw new Error('Meta WhatsApp não configurada.')
   const res = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/messages`, {
     method: 'POST',
@@ -286,8 +301,8 @@ async function sendViaMetaVideo(number: string, videoUrl: string, caption: strin
   return { messageId: data?.messages?.[0]?.id ?? undefined }
 }
 
-async function sendViaZapiVideo(number: string, videoUrl: string, caption: string | undefined, creds?: ZapiCreds): Promise<{ messageId?: string }> {
-  const { instance, token, clientToken } = resolverCreds(creds)
+async function sendViaZapiVideo(number: string, videoUrl: string, caption: string | undefined, creds?: ZapiCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
+  const { instance, token, clientToken } = resolverCreds(creds, permitirEnvGlobal)
   if (!instance || !token || !clientToken) throw new Error('Z-API não configurada.')
   const res = await fetch(`https://api.z-api.io/instances/${instance}/token/${token}/send-video`, {
     method: 'POST',
@@ -303,7 +318,7 @@ async function sendViaZapiVideo(number: string, videoUrl: string, caption: strin
 export type DocumentoOptions = { phone: string; documentUrl: string; filename?: string; caption?: string; creds?: WhatsAppCreds; userId?: string }
 export async function sendWhatsAppDocument({ phone, documentUrl, filename, caption, creds, userId }: DocumentoOptions): Promise<{ messageId?: string }> {
   const efetivas = creds ?? await credsPara(userId)
-  const { phoneNumberId, accessToken } = resolverMeta(efetivas?.meta)
+  const { phoneNumberId, accessToken } = resolverMeta(efetivas?.meta, caminhoLegadoSemLoja(creds, userId))
   if (!phoneNumberId || !accessToken) throw new Error('Meta WhatsApp não configurada.')
   const res = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/messages`, {
     method: 'POST',
@@ -323,7 +338,7 @@ export async function sendWhatsAppDocument({ phone, documentUrl, filename, capti
 export async function marcarComoLida({ messageId, creds, userId, digitando }: { messageId: string; creds?: WhatsAppCreds; userId?: string; digitando?: boolean }): Promise<void> {
   try {
     const efetivas = creds ?? await credsPara(userId)
-    const { phoneNumberId, accessToken } = resolverMeta(efetivas?.meta)
+    const { phoneNumberId, accessToken } = resolverMeta(efetivas?.meta, caminhoLegadoSemLoja(creds, userId))
     if (!phoneNumberId || !accessToken || !messageId) return
     const body: Record<string, unknown> = { messaging_product: 'whatsapp', status: 'read', message_id: messageId }
     if (digitando) body.typing_indicator = { type: 'text' }
@@ -367,7 +382,7 @@ export function limparVariavelTemplate(v: unknown): string {
 
 export async function sendWhatsAppTemplate(opts: TemplateOptions): Promise<{ messageId?: string }> {
   const creds = opts.creds ?? await credsPara(opts.userId)
-  const { phoneNumberId, accessToken } = resolverMeta(creds?.meta)
+  const { phoneNumberId, accessToken } = resolverMeta(creds?.meta, caminhoLegadoSemLoja(opts.creds, opts.userId))
   if (!phoneNumberId || !accessToken) {
     throw new Error('Meta WhatsApp não configurada — template exige Cloud API oficial.')
   }

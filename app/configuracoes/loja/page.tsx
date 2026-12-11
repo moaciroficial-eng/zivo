@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import LojaConfigClient from './LojaConfigClient'
+import { mascararSegredo } from '@/lib/seguranca'
 
 export const metadata: Metadata = { title: 'Configurações da Loja — Terny' }
 
@@ -16,5 +17,30 @@ export default async function LojaConfigPage() {
     .eq('user_id', user.id)
     .maybeSingle()
 
-  return <LojaConfigClient user={{ id: user.id, email: user.email ?? '' }} config={config ?? null} />
+  /* Token nunca vai inteiro pro navegador: a tela recebe só se existe
+     token salvo e a máscara (últimos 4). O valor fica no servidor/banco.
+     Montado campo a campo (sem espalhar o resto da linha) pra garantir
+     que nenhum outro campo sensível vaze pra tela sem querer. */
+  const configSegura = config
+    ? {
+        nome_loja: config.nome_loja ?? null,
+        horario: config.horario ?? null,
+        endereco: config.endereco ?? null,
+        info_extra: config.info_extra ?? null,
+        owner_phone: config.owner_phone ?? null,
+        ativo: config.ativo ?? null,
+        proativo_ativo: config.proativo_ativo ?? null,
+        desconto_aniversario: config.desconto_aniversario ?? null,
+        vende_tenis: config.vende_tenis ?? null,
+        vende_feminino: config.vende_feminino ?? null,
+        whatsapp_provider: config.whatsapp_provider ?? null,
+        meta_phone_number_id: config.meta_phone_number_id ?? null,
+        meta_waba_id: config.meta_waba_id ?? null,
+        meta_token_configurado: !!config.meta_access_token,
+        meta_token_mascara: mascararSegredo(config.meta_access_token),
+        anotacoes_dono: config.anotacoes_dono ?? null,
+      }
+    : null
+
+  return <LojaConfigClient user={{ id: user.id, email: user.email ?? '' }} config={configSegura} />
 }
