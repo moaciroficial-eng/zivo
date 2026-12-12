@@ -2,7 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { sendWhatsAppImage, sendWhatsAppTemplate, primeiroNome } from '@/lib/whatsapp'
 import { getLoja } from '@/lib/loja'
-import { legendaOferta, type PecaOferta } from '@/lib/ofertas'
+import { legendaOferta, filtrarPecasEnviaveis, type PecaOferta } from '@/lib/ofertas'
 import { NextRequest, NextResponse } from 'next/server'
 
 const JANELA_24H_MS = 24 * 60 * 60 * 1000
@@ -29,6 +29,27 @@ export async function POST(request: NextRequest) {
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
   const loja = await getLoja(admin, user.id).catch(() => null)
 
+  /* Origem tem que ser oferta da própria loja. */
+  if (origemOfertaId) {
+    const { data: origem } = await admin.from('ofertas').select('id')
+      .eq('id', origemOfertaId).eq('user_id', user.id).maybeSingle()
+    if (!origem) return NextResponse.json({ ok: false, erro: 'Oferta de origem não encontrada.' }, { status: 404 })
+  }
+
+  /* Recheck de estoque NO SERVIDOR, na hora de enviar: peça vendida/esgotada
+     ou tamanho que acabou desde que o quadro abriu NÃO é enviada, mesmo se a
+     tela estiver desatualizada. O que sai daqui é o que a tela avisa. */
+  const { data: estoqueRows } = await admin.from('estoque')
+    .select('id, tamanhos, status').eq('user_id', user.id)
+    .in('id', pecas.map(p => p.estoque_id))
+  const { enviaveis, removidas } = filtrarPecasEnviaveis(pecas, estoqueRows ?? [])
+  if (enviaveis.length === 0) {
+    return NextResponse.json({
+      ok: false, removidas,
+      erro: 'Nada pra enviar: as peças esgotaram ou o tamanho acabou. Confira a oferta na biblioteca.',
+    }, { status: 409 })
+  }
+
   const { data: contatos } = await admin.from('whatsapp_contatos')
     .select('id, nome, phone, cliente_id').eq('user_id', user.id).in('id', contatoIds)
 
@@ -45,11 +66,11 @@ export async function POST(request: NextRequest) {
     if (dentroDaJanela) {
       const { data: oferta } = await admin.from('ofertas').insert({
         user_id: user.id, contato_id: c.id, cliente_id: c.cliente_id,
-        origem_oferta_id: origemOfertaId ?? null, pecas, status: 'enviada',
+        origem_oferta_id: origemOfertaId ?? null, pecas: enviaveis, status: 'enviada',
       }).select('id').single()
 
       let ok = true
-      for (const p of pecas) {
+      for (const p of enviaveis) {
         const legenda = legendaOferta(p)
         try {
           const { messageId } = await sendWhatsAppImage({ phone: c.phone, imageUrl: p.foto_url, caption: legenda, creds: loja?.creds, userId: user.id })
@@ -69,7 +90,7 @@ export async function POST(request: NextRequest) {
       if (!templateName) { resultados.push({ contatoId: c.id, ok: false, modo: 'template', erro: 'Fora da janela de 24h e nenhum template escolhido.' }); continue }
       await admin.from('ofertas').insert({
         user_id: user.id, contato_id: c.id, cliente_id: c.cliente_id,
-        origem_oferta_id: origemOfertaId ?? null, pecas, status: 'aguardando_resposta', template_enviado: templateName,
+        origem_oferta_id: origemOfertaId ?? null, pecas: enviaveis, status: 'aguardando_resposta', template_enviado: templateName,
       })
       try {
         const { messageId } = await sendWhatsAppTemplate({ phone: c.phone, templateName, variaveis: [primeiroNome(c.nome, 'você')], creds: loja?.creds, userId: user.id })
@@ -90,5 +111,5 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ok: true, resultados })
+  return NextResponse.json({ ok: true, resultados, removidas })
 }
