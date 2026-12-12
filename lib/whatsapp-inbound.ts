@@ -87,6 +87,9 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
   const direcao    = fromMe ? 'enviada' : 'recebida'
   const { conteudo, tipo } = extractConteudo(payload)
   const creds = (payload.__creds as import('@/lib/whatsapp').WhatsAppCreds | undefined)
+  /* NUNCA gravar credencial no banco: __creds é só transporte interno do
+     webhook; o raw vai pro banco e é lido no navegador. */
+  const { __creds: _descartar, ...payloadSemCreds } = payload as Record<string, unknown>
 
   /* Deduplicação: ignora se messageId já foi processado */
   if (messageId) {
@@ -108,16 +111,15 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
   const envOwnerPhone = (process.env.OWNER_PHONE ?? '').replace(/\D/g, '')
   const { data: cfg } = await supabase.from('loja_config').select('owner_phone').eq('user_id', cleanUserId).maybeSingle()
   const dbOwnerPhone  = (cfg?.owner_phone ?? '').replace(/\D/g, '')
-  const ownerPhone    = dbOwnerPhone || envOwnerPhone
+  /* Telefone do env só vale pra loja original (WHATSAPP_USER_ID) — loja nova
+     sem owner_phone NÃO trata o fundador como dono dela. */
+  const ehLojaOriginal = !!process.env.WHATSAPP_USER_ID && cleanUserId === process.env.WHATSAPP_USER_ID.replace(/^\uFEFF/, '').trim()
+  const ownerPhone    = dbOwnerPhone || (ehLojaOriginal ? envOwnerPhone : '')
 
   const phoneLimpo    = phone.replace(/\D/g, '')
-  const isOwner       = !!ownerPhone && (
-    phoneLimpo.slice(-11) === ownerPhone.slice(-11) ||
-    phoneLimpo.slice(-10) === ownerPhone.slice(-10) ||
-    phoneLimpo.slice(-8)  === ownerPhone.slice(-8)
-  )
-
-  console.log(`[inbound] phone=${phoneLimpo} ownerPhone=${ownerPhone} dbOwner=${dbOwnerPhone} envOwner=${envOwnerPhone} isOwner=${isOwner}`)
+  /* Dono = DDD + número (11 dígitos). Só os 8 finais casaria cliente de
+     outro DDD com o dono. */
+  const isOwner       = ownerPhone.length >= 10 && phoneLimpo.slice(-11) === ownerPhone.slice(-11)
 
   /* Se for o dono mensangendo a loja: rota para comandos ou escalação, nunca atendimento */
   if (direcao === 'recebida' && isOwner && conteudo) {
@@ -136,7 +138,7 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
       await supabase.from('whatsapp_mensagens').upsert({
         user_id: cleanUserId, contato_id: contatoDono.id,
         message_id: messageId, direcao: 'recebida', tipo, conteudo,
-        status: 'recebida', timestamp, raw: payload,
+        status: 'recebida', timestamp, raw: payloadSemCreds,
       }, { onConflict: 'message_id', ignoreDuplicates: true })
     }
 
@@ -257,7 +259,7 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
       conteudo,
       status: fromMe ? 'enviada' : 'recebida',
       timestamp,
-      raw: payload,
+      raw: payloadSemCreds,
     },
     { onConflict: 'message_id', ignoreDuplicates: true },
   )
@@ -282,7 +284,7 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
      essas letras) marca o contato como "não receber mais" e confirma pro
      cliente. Nenhum disparo em massa nem campanha volta a mandar pra ele --
      a conversa normal (tirar dúvida, atendimento) continua funcionando. */
-  if (direcao === 'recebida' && tipo === 'texto' && /^(parar|sair|cancelar|stop)[.!\s]*$/i.test((conteudo ?? '').trim())) {
+  if (direcao === 'recebida' && tipo === 'texto' && /^(parar|sair|cancelar|stop|descadastrar|nao quero mais( receber)?|para de mandar|pare de mandar|remover meu numero)[.!\s]*$/i.test((conteudo ?? '').trim())) {
     await supabase.from('whatsapp_contatos').update({ nao_receber: true }).eq('id', contato.id)
     sendWhatsAppMessage({
       phone,

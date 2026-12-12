@@ -25,6 +25,31 @@ export async function POST(request: NextRequest) {
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
 
+  /* A lista vem do navegador, então revalida no servidor: só gente da loja
+     logada, sem opt-out, sem duplicado, com teto. O preview da tela não é
+     garantia — um POST direto não pode disparar pra qualquer número. */
+  if (pessoas.length > 2000) return NextResponse.json({ ok: false, erro: 'Público acima do teto de 2000 por disparo.' }, { status: 400 })
+  const [{ data: contatosLoja }, { data: clientesLoja }] = await Promise.all([
+    admin.from('whatsapp_contatos').select('id, phone, nao_receber').eq('user_id', user.id),
+    admin.from('clientes').select('id').eq('user_id', user.id),
+  ])
+  const contatoPorId = new Map((contatosLoja ?? []).map(c => [c.id, c]))
+  const telefonesOptOut = new Set((contatosLoja ?? []).filter(c => c.nao_receber).map(c => String(c.phone).replace(/\D/g, '').slice(-11)))
+  const clientesIds = new Set((clientesLoja ?? []).map(c => c.id))
+  const vistos = new Set<string>()
+  const pessoasValidas = pessoas.filter(p => {
+    const tel = String(p.phone ?? '').replace(/\D/g, '')
+    if (tel.length < 10 || vistos.has(tel.slice(-11))) return false
+    if (telefonesOptOut.has(tel.slice(-11))) return false
+    if (p.contatoId && !contatoPorId.has(p.contatoId)) return false
+    if (p.contatoId && contatoPorId.get(p.contatoId)?.nao_receber) return false
+    if (p.clienteId && !clientesIds.has(p.clienteId)) return false
+    if (!p.contatoId && !p.clienteId) return false
+    vistos.add(tel.slice(-11))
+    return true
+  })
+  if (pessoasValidas.length === 0) return NextResponse.json({ ok: false, erro: 'Nenhuma pessoa válida no público (opt-out ou fora da sua base).' }, { status: 400 })
+
   const wabaId = process.env.META_WABA_ID
   const token = process.env.META_ACCESS_TOKEN?.replace(/^﻿/, '').trim()
   if (wabaId && token) {
@@ -39,7 +64,7 @@ export async function POST(request: NextRequest) {
     template_name: templateName,
     variaveis_extra: { extras: extras ?? [], bodyText: bodyText ?? null },
     filtro: filtro ?? null,
-    total_destinatarios: pessoas.length,
+    total_destinatarios: pessoasValidas.length,
     status: 'enviando',
   }).select('id').single()
 
@@ -47,7 +72,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, erro: error?.message ?? 'Falha ao criar o disparo.' }, { status: 500 })
   }
 
-  const rows = pessoas.map(p => ({
+  const rows = pessoasValidas.map(p => ({
     disparo_id: disparo.id,
     user_id: user.id,
     cliente_id: p.clienteId || null,
@@ -63,7 +88,7 @@ export async function POST(request: NextRequest) {
     if (errLote) return NextResponse.json({ ok: false, erro: `Falha ao gravar destinatários: ${errLote.message}` }, { status: 500 })
   }
 
-  return NextResponse.json({ ok: true, disparoId: disparo.id, total: pessoas.length })
+  return NextResponse.json({ ok: true, disparoId: disparo.id, total: pessoasValidas.length, excluidos: pessoas.length - pessoasValidas.length })
 }
 
 /* Histórico dos disparos já criados (pra abrir o resultado de cada um). */

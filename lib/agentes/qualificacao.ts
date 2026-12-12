@@ -227,9 +227,10 @@ async function donoAssumiuDepois(admin: Admin, contatoId: string, desde: string)
 
 async function deveDisparar(admin: Admin, userId: string, contato: ContatoQual, msg: MsgQual): Promise<boolean> {
   const { data: cfg } = await admin.from('loja_config').select('owner_phone').eq('user_id', userId).maybeSingle()
-  const ownerPhone = (cfg?.owner_phone ?? process.env.OWNER_PHONE ?? '').replace(/\D/g, '')
+  const ehOriginal = !!process.env.WHATSAPP_USER_ID && userId === process.env.WHATSAPP_USER_ID.replace(/^\uFEFF/, '').trim()
+  const ownerPhone = (cfg?.owner_phone ?? (ehOriginal ? process.env.OWNER_PHONE ?? '' : '')).replace(/\D/g, '')
   const phoneLimpo = contato.phone.replace(/\D/g, '')
-  if (ownerPhone && (phoneLimpo.slice(-11) === ownerPhone.slice(-11) || phoneLimpo.slice(-8) === ownerPhone.slice(-8))) return false
+  if (ownerPhone.length >= 10 && phoneLimpo.slice(-11) === ownerPhone.slice(-11)) return false
 
   const desde12h = new Date(Date.now() - JANELA_HUMANO_MS).toISOString()
   const { data: enviadasRecentes } = await admin.from('whatsapp_mensagens')
@@ -319,7 +320,7 @@ export async function processarQualificacao(
   }
 
   const { data: cfg } = await admin.from('loja_config').select('qualificacao_ativa').eq('user_id', userId).maybeSingle()
-  if (cfg?.qualificacao_ativa === false) return false
+  if (cfg?.qualificacao_ativa !== true) return false // loja nova nasce desligada; dono liga na tela
 
   const { data: qual } = await admin.from('whatsapp_qualificacao').select('*').eq('contato_id', contato.id).maybeSingle()
 

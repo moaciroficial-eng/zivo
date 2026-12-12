@@ -27,6 +27,14 @@ export async function POST(request: NextRequest) {
   if (tipo === 'lista' && opcoes.length > 10) return new NextResponse('Lista aceita no máximo 10 opções.', { status: 400 })
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
+  /* contatoId tem que ser da loja logada, e o telefone sai do contato —
+     não dá pra registrar envio na conversa de outra loja. */
+  if (contatoId) {
+    const { data: contato } = await admin.from('whatsapp_contatos').select('id, phone')
+      .eq('id', contatoId).eq('user_id', user.id).maybeSingle()
+    if (!contato) return new NextResponse('Contato não encontrado.', { status: 404 })
+    phone = contato.phone
+  }
   const loja = await getLoja(admin, user.id).catch(() => null)
 
   let messageId: string | undefined

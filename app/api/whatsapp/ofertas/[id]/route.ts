@@ -25,7 +25,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
   const pecas = (oferta.pecas ?? []) as PecaOferta[]
   const ids = pecas.map(p => p.estoque_id)
   const { data: estoqueRows } = ids.length
-    ? await admin.from('estoque').select('id, tamanhos, status').in('id', ids)
+    ? await admin.from('estoque').select('id, tamanhos, status').eq('user_id', user.id).in('id', ids)
     : { data: [] as EstoqueRow[] }
   const porId = new Map((estoqueRows ?? []).map((e: EstoqueRow) => [e.id, e]))
 

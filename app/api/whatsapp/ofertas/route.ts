@@ -22,6 +22,12 @@ export async function POST(request: NextRequest) {
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
   const { data: contato } = await admin.from('whatsapp_contatos')
     .select('cliente_id').eq('id', contatoId).eq('user_id', user.id).maybeSingle()
+  if (!contato) return NextResponse.json({ ok: false, erro: 'Contato não encontrado.' }, { status: 404 })
+  if (origemOfertaId) {
+    const { data: origem } = await admin.from('ofertas').select('id')
+      .eq('id', origemOfertaId).eq('user_id', user.id).maybeSingle()
+    if (!origem) return NextResponse.json({ ok: false, erro: 'Oferta de origem não encontrada.' }, { status: 404 })
+  }
 
   const { data: oferta, error } = await admin.from('ofertas').insert({
     user_id: user.id,

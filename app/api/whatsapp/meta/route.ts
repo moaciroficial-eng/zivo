@@ -10,10 +10,10 @@ const META_API_VERSION = process.env.META_API_VERSION || 'v21.0'
 
 /* Confere a assinatura HMAC-SHA256 que a Meta manda em X-Hub-Signature-256.
    Sem isso qualquer um que descobrir a URL poderia forjar mensagens (spam +
-   gasto de IA). Só valida quando META_APP_SECRET está configurado. */
+   gasto de IA). Sem META_APP_SECRET configurado, rejeita tudo. */
 function assinaturaMetaValida(rawBody: string, header: string | null): boolean {
   const appSecret = process.env.META_APP_SECRET
-  if (!appSecret) return true // sem segredo configurado: não bloqueia (retrocompat)
+  if (!appSecret) return false // fail-closed: sem META_APP_SECRET, webhook não aceita nada (configurar na Vercel)
   if (!header) return false
   const esperado = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody, 'utf8').digest('hex')
   if (header.length !== esperado.length) return false

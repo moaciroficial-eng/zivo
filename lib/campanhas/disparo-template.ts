@@ -229,6 +229,23 @@ export async function processarLoteDisparo(admin: any, disparoId: string, creds:
   let enviados = 0, falhas = 0
 
   for (const envio of lista) {
+    /* Claim: só envia quem conseguir virar 'enviando' — clique duplo/duas
+       abas não mandam 2x pro mesmo cliente. */
+    const { data: claim } = await admin.from('disparo_template_envios')
+      .update({ status: 'enviando', updated_at: new Date().toISOString() })
+      .eq('id', envio.id).eq('status', 'pendente').select('id')
+    if (!claim || claim.length === 0) continue
+    /* Opt-out conferido na hora do envio, não só na criação. */
+    const tel11 = String(envio.phone).replace(/\D/g, '').slice(-11)
+    const { data: contatoOpt } = await admin.from('whatsapp_contatos')
+      .select('nao_receber, phone').eq('user_id', disparo.user_id).eq('nao_receber', true)
+    if ((contatoOpt ?? []).some((c: { phone: string }) => String(c.phone).replace(/\D/g, '').slice(-11) === tel11)) {
+      falhas++
+      await admin.from('disparo_template_envios').update({
+        status: 'falhou', motivo_falha: 'Opt-out: cliente pediu pra não receber', updated_at: new Date().toISOString(),
+      }).eq('id', envio.id)
+      continue
+    }
     const r = await enviarTemplateDisparo(admin, {
       userId: disparo.user_id, phone: envio.phone, contatoId: envio.contato_id,
       clienteId: envio.cliente_id, nome: envio.nome,

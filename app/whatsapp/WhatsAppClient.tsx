@@ -508,7 +508,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   /* Estado atual do fluxo de qualificação (liga/desliga) */
   useEffect(() => {
     supabase.from('loja_config').select('qualificacao_ativa').eq('user_id', user.id).maybeSingle()
-      .then(({ data }) => setQualificacaoAtiva(data?.qualificacao_ativa ?? true))
+      .then(({ data }) => setQualificacaoAtiva(data?.qualificacao_ativa ?? false))
   }, [user.id])
 
   /* Respostas prontas -- carregadas uma vez, filtradas no cliente ao digitar "/".

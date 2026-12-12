@@ -29,7 +29,7 @@ alter table clientes add column if not exists origem_lead text;         -- live 
 alter table clientes add column if not exists preferencia_estampa text; -- lisa | estampada | tanto_faz
 
 -- Liga/desliga do fluxo de qualificação (toggle na tela do WhatsApp)
-alter table loja_config add column if not exists qualificacao_ativa boolean not null default true;
+alter table loja_config add column if not exists qualificacao_ativa boolean not null default false;
 
 -- Respostas prontas
 create table if not exists respostas_prontas (
