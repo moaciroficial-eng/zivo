@@ -10,7 +10,9 @@
   --color-ink:    #16151A;   /* texto sobre dourado/marfim */
   --color-ivory:  #F4EFE7;
   --color-accent: #00D4AA;   /* verde = dinheiro/sucesso (mantido) */
-  --color-bg:     #0B0B0D;
+  --color-bg:     #0B0B0D;   /* ônix quente (não é preto azulado) */
+  --color-surface: #141317;  /* cartão sobre o ônix */
+  --color-line:   rgba(199, 154, 84, 0.14); /* borda quente, fio de ouro */
 }
 
 body {
@@ -47,4 +49,39 @@ body {
 }
 .terny-dot-core {
   animation: terny-glow 2s ease-in-out infinite;
+}
+
+/* ── Identidade Terny "Fio de Ouro" ──────────────────────────────
+   Alfaiataria: ônix quente + dourado + marfim. O fio dourado é a
+   assinatura — linha fina que costura as telas (divisórias, foco,
+   seleção). Verde fica só como sinal de dinheiro/sucesso. */
+
+::selection {
+  background: rgba(199, 154, 84, 0.35);
+  color: #F4EFE7;
+}
+
+/* Foco visível dourado em tudo que é clicável/digitável (teclado) */
+:focus-visible {
+  outline: 2px solid rgba(199, 154, 84, 0.7);
+  outline-offset: 2px;
+}
+
+/* Linha-assinatura: o fio de ouro */
+.fio-de-ouro {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #C79A54 30%, #E0B36A 50%, #C79A54 70%, transparent);
+}
+
+/* Barra de rolagem discreta, no tom da marca */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(199, 154, 84, 0.35) transparent;
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: rgba(199, 154, 84, 0.35); border-radius: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  .terny-dot-ring, .terny-dot-core { animation: none; }
 }

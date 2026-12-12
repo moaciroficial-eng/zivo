@@ -46,7 +46,7 @@ export default function OnboardingPage() {
   const INPUT = 'bg-zinc-800 border border-zinc-700 text-white placeholder-zinc-500 rounded-lg px-4 py-2.5 text-sm outline-none transition focus:border-[#C79A54] focus:ring-2 focus:ring-[#C79A54]/20 w-full'
 
   return (
-    <main className="min-h-screen bg-[#09090b] flex items-center justify-center px-4">
+    <main className="min-h-screen bg-[#0B0B0D] flex items-center justify-center px-4">
       <div className="w-full max-w-md">
 
         {/* Logo */}

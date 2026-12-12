@@ -10,7 +10,7 @@ export default function SignupPage() {
   const [state, action, pending] = useActionState(signup, undefined)
 
   return (
-    <main className="min-h-screen bg-[#09090b] flex items-center justify-center px-4 py-12">
+    <main className="min-h-screen bg-[#0B0B0D] flex items-center justify-center px-4 py-12">
       <div className="w-full max-w-sm">
 
         {/* Logo */}

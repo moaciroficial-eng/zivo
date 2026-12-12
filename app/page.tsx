@@ -2,10 +2,11 @@ import Link from 'next/link'
 import type { Metadata } from 'next'
 import { Wordmark } from '@/app/components/Wordmark'
 import { LogoMark } from '@/app/components/LogoMark'
-import { Sora } from 'next/font/google'
+import { Fraunces } from 'next/font/google'
 import { createClient } from '@/lib/supabase/server'
 
-const display = Sora({ subsets: ['latin'], weight: ['600', '700', '800'] })
+/* Títulos em Fraunces — mesma serifa do wordmark (alfaiataria), Geist no resto */
+const display = Fraunces({ subsets: ['latin'], weight: ['600', '700'], style: ['normal', 'italic'] })
 
 export const metadata: Metadata = {
   title: 'Terny — sua loja vendendo todos os dias, no automático',
@@ -59,12 +60,13 @@ export default async function LandingPage() {
         <div className="absolute inset-0 bg-[radial-gradient(70%_55%_at_50%_-10%,rgba(199,154,84,0.18),transparent_60%)]" />
         <div className="absolute inset-0 bg-[radial-gradient(40%_40%_at_85%_20%,rgba(0,212,170,0.10),transparent_60%)]" />
         <div className="relative max-w-4xl mx-auto px-6 pt-24 pb-20 text-center">
+          <div aria-hidden="true" className="fio-de-ouro w-40 mx-auto mb-10 opacity-80" />
           <span className="inline-flex items-center gap-2 text-xs font-medium text-zinc-300 bg-white/5 border border-white/10 rounded-full px-3.5 py-1.5 mb-7">
             <span className="w-1.5 h-1.5 rounded-full bg-[#00D4AA]" /> Pra loja de roupas
           </span>
-          <h1 className={`${display.className} text-[2.7rem] sm:text-[4.2rem] font-extrabold tracking-[-0.03em] leading-[1.02]`}>
+          <h1 className={`${display.className} text-[2.7rem] sm:text-[4.2rem] font-semibold tracking-[-0.01em] leading-[1.02]`}>
             Sua loja vendendo<br />
-            <span className="bg-gradient-to-r from-[#E0B36A] via-[#C79A54] to-[#A67C3D] bg-clip-text text-transparent">todos os dias</span>, no automático
+            <span className="italic bg-gradient-to-r from-[#E0B36A] via-[#C79A54] to-[#A67C3D] bg-clip-text text-transparent">todos os dias</span>, no automático
           </h1>
           <p className="text-lg sm:text-xl text-zinc-400 mt-7 max-w-2xl mx-auto leading-relaxed">
             O Terny transforma os clientes que você <span className="text-zinc-200">já tem</span> em vendas — acha quem quer cada produto, monta a campanha e fala no WhatsApp por você. Sem precisar lembrar de nada.

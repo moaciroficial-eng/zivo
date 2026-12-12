@@ -274,7 +274,7 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
 
   return (
     <aside
-      className={`sidebar-drawer ${open ? 'sidebar-open' : ''} fixed top-0 left-0 h-screen w-60 z-50 flex flex-col bg-[#080B10] border-r border-zinc-800/40 transition-transform duration-300 ease-in-out`}
+      className={`sidebar-drawer ${open ? 'sidebar-open' : ''} fixed top-0 left-0 h-screen w-60 z-50 flex flex-col bg-[#0B0B0D] border-r border-[#C79A54]/10 transition-transform duration-300 ease-in-out`}
     >
       {/* Logo */}
       <div className="flex items-center justify-between px-4 py-5 border-b border-zinc-800/60 shrink-0">
@@ -284,7 +284,7 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
             <span className="absolute inline-flex h-3.5 w-3.5 rounded-full bg-[#C79A54] terny-dot-ring" />
             <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#C79A54] terny-dot-core" />
           </div>
-          <Wordmark className="text-white text-lg" />
+          <Wordmark className="text-[#F4EFE7] text-lg" />
         </Link>
         <button
           onClick={onClose}

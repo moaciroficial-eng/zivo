@@ -12,7 +12,7 @@ export default function LoginPage() {
   const [mode, setMode] = useState<'login' | 'reset'>('login')
 
   return (
-    <main className="min-h-screen bg-[#09090b] flex items-center justify-center px-4">
+    <main className="min-h-screen bg-[#0B0B0D] flex items-center justify-center px-4">
       <div className="w-full max-w-sm">
 
         {/* Logo */}
