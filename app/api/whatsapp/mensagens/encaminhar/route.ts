@@ -1,23 +1,26 @@
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
-import { sendWhatsAppMessage, sendWhatsAppImage, sendWhatsAppAudio, sendWhatsAppDocument } from '@/lib/whatsapp'
+import { sendWhatsAppMessage, sendWhatsAppImage, sendWhatsAppAudio, sendWhatsAppDocument, sendWhatsAppTemplate, primeiroNome } from '@/lib/whatsapp'
 import { getLoja } from '@/lib/loja'
 import { NextRequest, NextResponse } from 'next/server'
 
 const JANELA_24H_MS = 24 * 60 * 60 * 1000
 
-type Resultado = { contatoId: string; ok: boolean; erro?: string }
+type Resultado = { contatoId: string; ok: boolean; modo?: 'mensagem' | 'template'; erro?: string }
 
 /* Encaminha UMA mensagem (texto, foto, áudio ou documento) já existente na
    conversa pra outros contatos escolhidos -- diferente de /ofertas/encaminhar,
-   que é específico pra oferta (peças com preço). Só dentro da janela de 24h;
-   fora disso, essa rota não manda template nenhum, só reporta o motivo. */
+   que é específico pra oferta (peças com preço). Dentro da janela de 24h vai
+   a mensagem direto; fora, se vier templateName, manda o template aprovado
+   primeiro (a mensagem em si fica pendente pra quando a pessoa responder --
+   registrada em raw.encaminhar_pendente, nada automático aqui). Sem template
+   fora da janela, reporta o motivo. */
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
 
-  const { mensagemId, contatoIds } = await request.json().catch(() => ({})) as { mensagemId?: string; contatoIds?: string[] }
+  const { mensagemId, contatoIds, templateName } = await request.json().catch(() => ({})) as { mensagemId?: string; contatoIds?: string[]; templateName?: string }
   if (!mensagemId || !Array.isArray(contatoIds) || contatoIds.length === 0) {
     return NextResponse.json({ ok: false, erro: 'Dados inválidos.' }, { status: 400 })
   }
@@ -30,19 +33,38 @@ export async function POST(request: NextRequest) {
   }
 
   const loja = await getLoja(admin, user.id).catch(() => null)
-  const { data: contatos } = await admin.from('whatsapp_contatos').select('id, phone').eq('user_id', user.id).in('id', contatoIds)
+  const { data: contatos } = await admin.from('whatsapp_contatos').select('id, nome, phone').eq('user_id', user.id).in('id', contatoIds)
 
   const agora = Date.now()
   const resultados: Resultado[] = []
 
-  for (const c of (contatos ?? []) as { id: string; phone: string }[]) {
+  for (const c of (contatos ?? []) as { id: string; nome: string | null; phone: string }[]) {
     const { data: ultima } = await admin.from('whatsapp_mensagens')
       .select('timestamp').eq('contato_id', c.id).eq('direcao', 'recebida')
       .order('timestamp', { ascending: false }).limit(1).maybeSingle()
     const t = ultima?.timestamp ? new Date(ultima.timestamp).getTime() : null
     const dentroDaJanela = t != null && agora - t < JANELA_24H_MS
     if (!dentroDaJanela) {
-      resultados.push({ contatoId: c.id, ok: false, erro: 'Fora da janela de 24h.' })
+      if (!templateName) {
+        resultados.push({ contatoId: c.id, ok: false, erro: 'Fora da janela de 24h e nenhum template escolhido.' })
+        continue
+      }
+      try {
+        const { messageId } = await sendWhatsAppTemplate({
+          phone: c.phone, templateName, variaveis: [primeiroNome(c.nome, 'você')], creds: loja?.creds, userId: user.id,
+        })
+        const conteudo = `📄 ${templateName}`
+        const timestamp = new Date().toISOString()
+        await admin.from('whatsapp_mensagens').insert({
+          user_id: user.id, contato_id: c.id, message_id: messageId ?? null,
+          direcao: 'enviada', tipo: 'template', conteudo, status: 'enviada', timestamp,
+          raw: { template: { nome: templateName }, encaminhar_pendente: { mensagemId } },
+        })
+        await admin.from('whatsapp_contatos').update({ ultima_mensagem: conteudo, ultima_mensagem_at: timestamp }).eq('id', c.id)
+        resultados.push({ contatoId: c.id, ok: true, modo: 'template' })
+      } catch (e) {
+        resultados.push({ contatoId: c.id, ok: false, modo: 'template', erro: e instanceof Error ? e.message : 'Falha ao enviar o template.' })
+      }
       continue
     }
 
@@ -80,9 +102,9 @@ export async function POST(request: NextRequest) {
         raw: rawSalvo,
       })
       await admin.from('whatsapp_contatos').update({ ultima_mensagem: conteudoSalvo, ultima_mensagem_at: timestamp }).eq('id', c.id)
-      resultados.push({ contatoId: c.id, ok: true })
+      resultados.push({ contatoId: c.id, ok: true, modo: 'mensagem' })
     } catch (e) {
-      resultados.push({ contatoId: c.id, ok: false, erro: e instanceof Error ? e.message : 'Falha ao enviar.' })
+      resultados.push({ contatoId: c.id, ok: false, modo: 'mensagem', erro: e instanceof Error ? e.message : 'Falha ao enviar.' })
     }
   }
 

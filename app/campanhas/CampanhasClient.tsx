@@ -276,7 +276,20 @@ export default function CampanhasClient({ campanhas: campanhasInit, datas = [] }
     } catch { setErro('Erro de conexão.') } finally { setPensando(false) }
   }
 
-  async function aprovarEnviar() {
+  /* Disparo não tem desfazer: confirma mostrando quantos clientes vão
+     receber antes de chamar o envio de verdade (executarEnvio). */
+  function aprovarEnviar() {
+    const ativo = proposta ?? plano
+    if (!ativo || disparando) return
+    if (publico.length === 0) { setErro('Ninguém no público pra enviar.'); return }
+    pedirConfirm(
+      `Enviar essa campanha agora para ${publico.length} cliente(s)? Depois de enviar não dá pra desfazer.`,
+      () => { executarEnvio() },
+      { titulo: 'Aprovar e enviar', confirmar: `Enviar para ${publico.length}` },
+    )
+  }
+
+  async function executarEnvio() {
     const ativo = proposta ?? plano
     if (!ativo || disparando) return
     if (publico.length === 0) { setErro('Ninguém no público pra enviar.'); return }

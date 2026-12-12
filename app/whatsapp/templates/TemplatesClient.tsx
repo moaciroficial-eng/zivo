@@ -41,11 +41,14 @@ function contarVariaveis(texto: string): number {
   return new Set([...texto.matchAll(/\{\{(\d+)\}\}/g)].map(m => m[1])).size
 }
 
-function CriarTemplateModal({ onClose, onCriado }: { onClose: () => void; onCriado: () => void }) {
+function CriarTemplateModal({ onClose, onCriado, rodapeSugerido }: { onClose: () => void; onCriado: () => void; rodapeSugerido: string }) {
   const [nome, setNome] = useState('')
   const [categoria, setCategoria] = useState<'MARKETING' | 'UTILITY'>('MARKETING')
   const [texto, setTexto] = useState('')
-  const [footer, setFooter] = useState('Moca · Roda Velha')
+  /* Rodapé inicial vem da loja logada (page.tsx lê a loja_config).
+     Sem nome de loja cadastrado vem '' -- nunca nome de outra loja.
+     É só sugestão: o dono edita antes de enviar pra Meta. */
+  const [footer, setFooter] = useState(rodapeSugerido)
   const [botoes, setBotoes] = useState<string[]>([])
   const [exemplos, setExemplos] = useState<string[]>([])
   const [brief, setBrief] = useState('')
@@ -179,8 +182,14 @@ function CriarTemplateModal({ onClose, onCriado }: { onClose: () => void; onCria
             </div>
 
             <div>
-              <label className={LABEL}>Rodapé</label>
-              <input value={footer} onChange={e => setFooter(e.target.value)} className={INPUT} />
+              <label className={LABEL}>Rodapé (opcional)</label>
+              <input
+                value={footer}
+                onChange={e => setFooter(e.target.value)}
+                maxLength={60}
+                placeholder="Ex.: nome da sua loja · cidade"
+                className={INPUT}
+              />
             </div>
 
             {erro && <div className="px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-xl text-sm text-red-400">{erro}</div>}
@@ -200,7 +209,7 @@ function CriarTemplateModal({ onClose, onCriado }: { onClose: () => void; onCria
   )
 }
 
-export default function TemplatesClient() {
+export default function TemplatesClient({ rodapeSugerido = '' }: { rodapeSugerido?: string }) {
   const [templates, setTemplates] = useState<Template[] | null>(null)
   const [carregando, setCarregando] = useState(true)
   const [erro, setErro] = useState<string | null>(null)
@@ -296,7 +305,7 @@ export default function TemplatesClient() {
       </div>
 
       {criarAberto && (
-        <CriarTemplateModal onClose={() => setCriarAberto(false)} onCriado={carregar} />
+        <CriarTemplateModal onClose={() => setCriarAberto(false)} onCriado={carregar} rodapeSugerido={rodapeSugerido} />
       )}
 
       {erro && (

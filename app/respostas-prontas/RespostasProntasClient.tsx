@@ -25,13 +25,45 @@ const FORM_VAZIO: Form = { titulo: '', atalho: '', texto: '', botoes: [] }
 /* Precisa estar FORA do componente -- definido dentro, era recriado a cada
    render (identidade de função nova), e o React desmontava/remontava os
    inputs a cada tecla digitada, perdendo o foco a cada letra. */
+const MAX_BOTOES = 3
+const MAX_TITULO_BOTAO = 20
+
 function setBotao(form: Form, i: number, valor: string, setForm: (f: Form) => void) {
   const botoes = [...form.botoes]
-  if (valor) botoes[i] = valor.slice(0, 20); else botoes.splice(i, 1)
+  /* Mantém a posição mesmo apagando o texto (antes removia e os botões
+     seguintes andavam pra trás sem o dono perceber). Vazio no meio de
+     botões preenchidos é erro de validação, não remoção silenciosa. */
+  botoes[i] = valor.slice(0, MAX_TITULO_BOTAO)
   setForm({ ...form, botoes })
 }
 
+/* Limites da Meta pros botões de resposta rápida. Devolve a mensagem
+   de erro ou null. Vazio no fim é só botão não usado; vazio no meio
+   (antes de um preenchido) e título repetido barram o salvar. */
+function validarBotoes(botoes: string[]): string | null {
+  const titulos = Array.from({ length: botoes.length }, (_, i) => (botoes[i] ?? '').trim())
+  if (titulos.filter(Boolean).length > MAX_BOTOES) return `Máx. ${MAX_BOTOES} botões por resposta.`
+  const ultimoPreenchido = titulos.reduce((ultimo, t, i) => (t ? i : ultimo), -1)
+  for (let i = 0; i < ultimoPreenchido; i++) {
+    if (!titulos[i]) return `O botão ${i + 1} está vazio, mas tem botão preenchido depois dele. Preencha o botão ${i + 1} ou apague os seguintes.`
+  }
+  const vistos = new Set<string>()
+  for (const titulo of titulos) {
+    if (!titulo) continue
+    if (titulo.length > MAX_TITULO_BOTAO) return `O botão "${titulo}" passa de ${MAX_TITULO_BOTAO} caracteres (limite da Meta). Encurte o título.`
+    const chave = titulo.toLowerCase()
+    if (vistos.has(chave)) return `Botão repetido: "${titulo}". Cada botão precisa de um título diferente.`
+    vistos.add(chave)
+  }
+  return null
+}
+
+function botoesPraSalvar(botoes: string[]): { titulo: string }[] {
+  return botoes.map(t => (t ?? '').trim()).filter(Boolean).slice(0, MAX_BOTOES).map(titulo => ({ titulo }))
+}
+
 function FormCampos({ form, setForm }: { form: Form; setForm: (f: Form) => void }) {
+  const erroBotoes = validarBotoes(form.botoes)
   return (
     <div className="space-y-2.5">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -40,13 +72,22 @@ function FormCampos({ form, setForm }: { form: Form; setForm: (f: Form) => void 
       </div>
       <textarea className={`${INPUT} min-h-[80px]`} placeholder="Texto -- use {nome} pra entrar o nome do cliente" value={form.texto} onChange={e => setForm({ ...form, texto: e.target.value })} />
       <div>
-        <p className="text-xs text-zinc-500 mb-1.5">Botões (opcional, até 3)</p>
+        <p className="text-xs text-zinc-500 mb-1.5">Botões (opcional) — máx. 3 botões, título até 20 caracteres (limite da Meta)</p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {[0, 1, 2].map(i => (
-            <input key={i} className={INPUT} placeholder={`Botão ${i + 1}`} maxLength={20}
-              value={form.botoes[i] ?? ''} onChange={e => setBotao(form, i, e.target.value, setForm)} />
-          ))}
+          {[0, 1, 2].map(i => {
+            const titulo = form.botoes[i] ?? ''
+            return (
+              <div key={i}>
+                <input className={INPUT} placeholder={`Botão ${i + 1}`} maxLength={MAX_TITULO_BOTAO}
+                  value={titulo} onChange={e => setBotao(form, i, e.target.value, setForm)} />
+                <p className={`text-[11px] text-right mt-1 ${titulo.length >= MAX_TITULO_BOTAO ? 'text-amber-400' : 'text-zinc-600'}`}>
+                  {titulo.length}/{MAX_TITULO_BOTAO}
+                </p>
+              </div>
+            )
+          })}
         </div>
+        {erroBotoes && <p className="text-sm text-red-400 mt-1">{erroBotoes}</p>}
       </div>
     </div>
   )
@@ -66,15 +107,18 @@ export default function RespostasProntasClient({ initialRespostas }: {
   const [saving, setSaving] = useState(false)
 
   function abrirEdicao(r: Resposta) {
+    setError('')
     setEditingId(r.id)
     setEditForm({ titulo: r.titulo, atalho: r.atalho, texto: r.texto, botoes: (r.botoes ?? []).map(b => b.titulo) })
   }
 
   async function salvarEdicao() {
+    const erroBotoes = validarBotoes(editForm.botoes)
+    if (erroBotoes) { setError(erroBotoes); return }
     if (!editingId || !editForm.titulo.trim() || !editForm.atalho.trim() || !editForm.texto.trim()) return
     setSaving(true); setError('')
     try {
-      const botoes = editForm.botoes.filter(Boolean).slice(0, 3).map(titulo => ({ titulo }))
+      const botoes = botoesPraSalvar(editForm.botoes)
       const { error: err } = await supabase.from('respostas_prontas').update({
         titulo: editForm.titulo.trim(), atalho: editForm.atalho.trim().toLowerCase(), texto: editForm.texto,
         botoes: botoes.length > 0 ? botoes : null, updated_at: new Date().toISOString(),
@@ -90,10 +134,12 @@ export default function RespostasProntasClient({ initialRespostas }: {
   }
 
   async function criar() {
+    const erroBotoes = validarBotoes(novoForm.botoes)
+    if (erroBotoes) { setError(erroBotoes); return }
     if (!novoForm.titulo.trim() || !novoForm.atalho.trim() || !novoForm.texto.trim()) return
     setSaving(true); setError('')
     try {
-      const botoes = novoForm.botoes.filter(Boolean).slice(0, 3).map(titulo => ({ titulo }))
+      const botoes = botoesPraSalvar(novoForm.botoes)
       const { data, error: err } = await supabase.from('respostas_prontas').insert({
         titulo: novoForm.titulo.trim(), atalho: novoForm.atalho.trim().toLowerCase(), texto: novoForm.texto,
         botoes: botoes.length > 0 ? botoes : null,
@@ -117,7 +163,7 @@ export default function RespostasProntasClient({ initialRespostas }: {
       <div className="flex items-center justify-between mb-1">
         <h1 className="text-lg font-bold">Respostas prontas</h1>
         {!criando && (
-          <button onClick={() => setCriando(true)} className="flex items-center gap-1.5 text-sm font-medium bg-[#C79A54] hover:bg-[#d8ac68] text-[#16151A] rounded-lg px-3 py-1.5 transition">
+          <button onClick={() => { setError(''); setCriando(true) }} className="flex items-center gap-1.5 text-sm font-medium bg-[#C79A54] hover:bg-[#d8ac68] text-[#16151A] rounded-lg px-3 py-1.5 transition">
             <IconPlus /> Nova
           </button>
         )}

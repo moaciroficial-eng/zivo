@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useMemo } from 'react'
+import { comprouNaJanela, JANELA_ATRIBUICAO_DIAS } from '@/lib/funil-qualificacao'
 
 type Qualificacao = {
   id: string
@@ -17,20 +18,22 @@ function origemLabel(o: string | null): string {
   return o === 'live' ? 'Live' : o === 'campanha' ? 'Campanha' : o === 'organico' ? 'Orgânico' : 'Sem origem'
 }
 
+/* Teto visual de 100%: "Comprou" não é subconjunto de "Recebeu fotos",
+   então a % da etapa anterior podia passar de 100. O número real da
+   etapa continua aparecendo do lado -- só barra/% param em 100. */
 function pct(n: number, base: number): string {
   if (base === 0) return '—'
-  return `${Math.round((n / base) * 100)}%`
+  return `${Math.min(100, Math.round((n / base) * 100))}%`
 }
 
-export default function FunilClient({ qualificacoes, clientePorContato, clientesComVenda }: {
+export default function FunilClient({ qualificacoes, clientePorContato, vendasPorCliente, erro }: {
   qualificacoes: Qualificacao[]
   clientePorContato: Record<string, string>
-  clientesComVenda: string[]
+  vendasPorCliente: Record<string, string[]>
+  erro?: string | null
 }) {
   const [periodo, setPeriodo] = useState<Periodo>('mes')
   const [origemFiltro, setOrigemFiltro] = useState<string>('todas')
-
-  const clientesComVendaSet = useMemo(() => new Set(clientesComVenda), [clientesComVenda])
 
   const filtradas = useMemo(() => {
     const agora = Date.now()
@@ -48,9 +51,12 @@ export default function FunilClient({ qualificacoes, clientePorContato, clientes
   const chegou = filtradas.length
   const respondeuTodas = filtradas.filter(q => q.status === 'concluido').length
   const recebeuFotos = filtradas.filter(q => q.status === 'concluido' && q.fotos_enviadas).length
+  /* Só conta venda dentro da janela de atribuição (do início da
+     qualificação até JANELA_ATRIBUICAO_DIAS depois) -- compra antiga
+     do mesmo cliente não é resultado dessa qualificação. */
   const comprou = filtradas.filter(q => {
     const clienteId = clientePorContato[q.contato_id]
-    return clienteId && clientesComVendaSet.has(clienteId)
+    return !!clienteId && comprouNaJanela(q.iniciado_at, vendasPorCliente[clienteId])
   }).length
 
   const etapas = [
@@ -62,10 +68,25 @@ export default function FunilClient({ qualificacoes, clientePorContato, clientes
 
   const origensPresentes = [...new Set(qualificacoes.map(q => q.origem ?? 'sem_origem'))]
 
+  if (erro) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-6 lg:py-8">
+        <h1 className="text-lg font-bold mb-1">Funil da qualificação</h1>
+        <div className="mt-5 px-4 py-3 bg-red-500/10 border border-red-500/30 rounded-xl text-sm text-red-400">
+          <p>{erro}</p>
+          <a href="/funil" className="inline-block mt-3 px-3.5 py-1.5 bg-[#C79A54] text-[#16151A] rounded-lg font-medium transition hover:bg-[#D4AB6A]">
+            Recarregar
+          </a>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="max-w-3xl mx-auto px-4 py-6 lg:py-8">
       <h1 className="text-lg font-bold mb-1">Funil da qualificação</h1>
-      <p className="text-sm text-zinc-500 mb-5">Chegou → respondeu as 3 perguntas → recebeu fotos → comprou.</p>
+      <p className="text-sm text-zinc-500 mb-1">Chegou → respondeu as 3 perguntas → recebeu fotos → comprou.</p>
+      <p className="text-xs text-zinc-600 mb-5">Comprou = venda em até {JANELA_ATRIBUICAO_DIAS} dias após a qualificação.</p>
 
       <div className="flex flex-wrap items-center gap-2 mb-6">
         {([
@@ -101,7 +122,7 @@ export default function FunilClient({ qualificacoes, clientePorContato, clientes
                   <span className="text-lg font-bold text-[#C79A54]">{e.valor}</span>
                 </div>
                 <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
-                  <div className="h-full bg-gradient-to-r from-[#C79A54] to-[#E0B36A] rounded-full transition-all" style={{ width: `${base > 0 ? (e.valor / base) * 100 : 0}%` }} />
+                  <div className="h-full bg-gradient-to-r from-[#C79A54] to-[#E0B36A] rounded-full transition-all" style={{ width: `${base > 0 ? Math.min(100, (e.valor / base) * 100) : 0}%` }} />
                 </div>
                 <p className="text-[11px] text-zinc-500 mt-1.5">
                   {pct(e.valor, base)} do total{anterior != null && anterior > 0 ? ` · ${pct(e.valor, anterior)} de quem chegou na etapa anterior` : ''}

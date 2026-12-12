@@ -7,6 +7,7 @@ import { useConfirm } from '@/app/components/useConfirm'
 import { clienteServeProduto } from '@/lib/tamanhos'
 import type { ProdutoResolvido } from '@/lib/ofertas'
 import { VAPID_PUBLIC_KEY } from '@/lib/push-public'
+import { iniciaisContato, indiceCorAvatar } from '@/lib/avatar-contato'
 
 type Contato = {
   id: string
@@ -156,6 +157,23 @@ function fmtTime(ts: string | null): string {
   return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
 }
 
+/* Separador de data na conversa: Hoje / Ontem / data por extenso curta.
+   Compara dia de calendário local, não janela de 24h. */
+function rotuloDia(ts: string): string {
+  const d = new Date(ts)
+  const hoje = new Date()
+  const ontem = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() - 1)
+  const mesmoDia = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+  if (mesmoDia(d, hoje)) return 'Hoje'
+  if (mesmoDia(d, ontem)) return 'Ontem'
+  return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+}
+function mesmoDiaCalendario(a: string, b: string): boolean {
+  const da = new Date(a); const db = new Date(b)
+  return da.getFullYear() === db.getFullYear() && da.getMonth() === db.getMonth() && da.getDate() === db.getDate()
+}
+
 /* mm:ss de uma gravação em andamento ou de um áudio enviado */
 function fmtDuracao(seg: number): string {
   const m = Math.floor(seg / 60)
@@ -173,7 +191,11 @@ function resumoMsg(m: Mensagem): string {
   return m.conteudo ?? ''
 }
 
-/* Avatar sem foto: cor consistente por contato (a Meta não dá foto de perfil).
+/* Avatar de contato: a Meta não dá foto de perfil, então é iniciais (1ª do
+   1º nome + 1ª do último) com cor consistente pelo seed estável
+   (phone/jid/id -- não pelo nome, pra não mudar ao renomear). Foto manual
+   (foto_url já existente) tem prioridade; se a imagem falhar, volta pras
+   iniciais em vez de sobrar círculo vazio. Anel dourado sutil (Fio de Ouro).
    Classes fixas pra o Tailwind não podar. */
 const AVATAR_CORES = [
   'bg-[#C79A54]/30 text-[#F0CC88]',
@@ -185,10 +207,30 @@ const AVATAR_CORES = [
   'bg-fuchsia-600/30 text-fuchsia-200',
   'bg-teal-600/30 text-teal-200',
 ]
-function corAvatar(seed: string): string {
-  let h = 0
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0
-  return AVATAR_CORES[h % AVATAR_CORES.length]
+const AVATAR_TAMANHOS = {
+  9: 'w-9 h-9 text-xs',
+  10: 'w-10 h-10 text-sm',
+} as const
+
+function AvatarContato({ nome, seed, fotoUrl, tamanho = 10 }: {
+  nome: string
+  seed: string
+  fotoUrl?: string | null
+  tamanho?: 9 | 10
+}) {
+  /* Guarda QUAL url falhou: se fotoUrl mudar, a nova tenta de novo (o erro
+     antigo não esconde a foto nova). key=fotoUrl remonta a img na troca. */
+  const [fotoErroUrl, setFotoErroUrl] = useState<string | null>(null)
+  const cor = AVATAR_CORES[indiceCorAvatar(seed, AVATAR_CORES.length)]
+  return (
+    <div className={`${AVATAR_TAMANHOS[tamanho]} rounded-full ${cor} ring-1 ring-[#C79A54]/40 flex items-center justify-center shrink-0 font-semibold uppercase select-none overflow-hidden`}>
+      {fotoUrl && fotoErroUrl !== fotoUrl ? (
+        <img key={fotoUrl} src={fotoUrl} alt="" className="w-full h-full object-cover" onError={() => setFotoErroUrl(fotoUrl)} />
+      ) : (
+        iniciaisContato(nome)
+      )}
+    </div>
+  )
 }
 
 /* Emojis mais usados no atendimento — paleta enxuta pro seletor rápido */
@@ -221,6 +263,12 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [mensagens, setMensagens] = useState<Mensagem[]>([])
   const [loadingMsgs, setLoadingMsgs] = useState(false)
+  const [erroMensagens, setErroMensagens] = useState<string | null>(null)
+  const [carregandoAnteriores, setCarregandoAnteriores] = useState(false)
+  const [temAnteriores, setTemAnteriores] = useState(false)
+  /* Ao prepend de mensagens antigas, o useEffect de scroll (mensagens.length)
+     não pode rolar pro fim -- essa flag segura um disparo dele. */
+  const naoRolarProFimRef = useRef(false)
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
@@ -240,6 +288,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   const [fotoSel, setFotoSel] = useState<Map<string, ProdutoFoto>>(new Map())  // guarda o produto inteiro p/ persistir entre buscas
   const [fotoProgresso, setFotoProgresso] = useState<{ feitas: number; total: number } | null>(null)
   const [fotoLoading, setFotoLoading] = useState(false)
+  const [fotoErro, setFotoErro] = useState<string | null>(null)
   const [fotoStep, setFotoStep] = useState<'selecionar' | 'revisar'>('selecionar')
   const [fotoLegendas, setFotoLegendas] = useState<Record<string, string>>({})   // texto editável por produto, antes de enviar
   const [fotoDescontos, setFotoDescontos] = useState<Record<string, string>>({})   // % por produto (ex.: Black Friday) -- só pra montar o "de/por", nunca mostrado
@@ -250,6 +299,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   const [quadroOrigemId, setQuadroOrigemId] = useState<string | null>(null)
   const [quadroItens, setQuadroItens] = useState<ItemQuadro[]>([])
   const [quadroTrocaTamanho, setQuadroTrocaTamanho] = useState('')
+  /* Texto cru do preço por item enquanto digita -- formata só no blur,
+     senão o value reformatado a cada tecla briga com a digitação. */
+  const [precoTexto, setPrecoTexto] = useState<Record<string, string>>({})
   // Picker de fotos antigas enviadas na conversa (não rastreadas como oferta)
   const [showHistoricoPicker, setShowHistoricoPicker] = useState(false)
   const [historicoLoading, setHistoricoLoading] = useState(false)
@@ -264,6 +316,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   const [templateEscolhido, setTemplateEscolhido] = useState('')
   const [encaminhando, setEncaminhando] = useState(false)
   const [resultadoEncaminhar, setResultadoEncaminhar] = useState<string | null>(null)
+  /* Anti-duplicidade: depois de um envio com sucesso o confirmar fica
+     desabilitado até fechar ou trocar a seleção. */
+  const [ofertaEncaminhada, setOfertaEncaminhada] = useState(false)
   // Oferta esperando o dono mandar as fotos na mão (cliente já respondeu o template)
   const [ofertaPendente, setOfertaPendente] = useState<{ id: string; pecas: PecaOferta[] } | null>(null)
   const [enviandoPendente, setEnviandoPendente] = useState(false)
@@ -305,8 +360,10 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   // Liga/desliga de notificação push (aviso de mensagem nova no celular)
   const [pushAtivo, setPushAtivo] = useState<boolean | null>(null)
   // Respostas prontas -- atalho "/" no campo de digitar
-  const [respostasProntas, setRespostasProntas] = useState<{ id: string; titulo: string; atalho: string; texto: string }[]>([])
+  const [respostasProntas, setRespostasProntas] = useState<{ id: string; titulo: string; atalho: string; texto: string; botoes: ({ titulo: string } | string)[] | null }[]>([])
   const [showRespostas, setShowRespostas] = useState(false)
+  /* Botões vindos da resposta pronta escolhida -- vão junto no envio. */
+  const [botoesResposta, setBotoesResposta] = useState<string[]>([])
   // Encaminhar UMA mensagem (texto/foto/áudio/documento) pra outros contatos
   const [encaminharMsg, setEncaminharMsg] = useState<Mensagem | null>(null)
   const [encMsgBusca, setEncMsgBusca] = useState('')
@@ -314,6 +371,8 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   const [encMsgJanela, setEncMsgJanela] = useState<Set<string> | null>(null)
   const [encMsgEnviando, setEncMsgEnviando] = useState(false)
   const [encMsgResultado, setEncMsgResultado] = useState<string | null>(null)
+  const [encMsgTemplate, setEncMsgTemplate] = useState('')
+  const [encMsgEnviado, setEncMsgEnviado] = useState(false)
   const [copiadoMsgId, setCopiadoMsgId] = useState<string | null>(null)
   // Carrinho da conversa -- itens de produto identificados por foto, prontos
   // pra "Fechar venda" ou "Gerar condicional"
@@ -516,7 +575,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
      aplicada) em vez de engolir silenciosamente -- antes um erro aqui
      resultava em "/" sem mostrar nada, sem pista nenhuma do motivo. */
   useEffect(() => {
-    supabase.from('respostas_prontas').select('id, titulo, atalho, texto').order('titulo')
+    supabase.from('respostas_prontas').select('id, titulo, atalho, texto, botoes').order('titulo')
       .then(({ data, error }) => {
         if (error) console.error('[respostas-prontas] falha ao carregar:', error.message)
         setRespostasProntas(data ?? [])
@@ -531,8 +590,15 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     return texto.replace(/\{nome\}/g, primeiro || 'você')
   }
 
-  function escolherRespostaPronta(r: { texto: string }) {
+  function escolherRespostaPronta(r: { texto: string; botoes?: ({ titulo: string } | string)[] | null }) {
     setInput(preencherRespostaPronta(r.texto))
+    /* Botões da resposta (máx 3, título ≤20 -- mesmo limite da Meta/rota);
+       resposta sem botões limpa os de uma escolha anterior. */
+    const botoes = (r.botoes ?? [])
+      .map(b => (typeof b === 'string' ? b : b?.titulo ?? '').trim())
+      .filter(b => b.length > 0 && b.length <= 20)
+      .slice(0, 3)
+    setBotoesResposta(botoes)
     setShowRespostas(false)
     inputRef.current?.focus()
   }
@@ -621,7 +687,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
 
   /* Foto de perfil de contato: a API oficial da Meta NÃO fornece (privacidade),
      ao contrário da Z-API antiga. Então não buscamos — o avatar mostra a
-     inicial colorida do nome (ver corAvatar). */
+     iniciais coloridas do nome (ver AvatarContato). */
 
   /* Oferta esperando o dono mandar as fotos na mão pra esse contato */
   useEffect(() => {
@@ -633,29 +699,69 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
       .catch(() => null)
   }, [selectedId])
 
-  /* ── Carrega mensagens ao selecionar contato ── */
-  useEffect(() => {
-    setReplyTo(null); setAcaoMsgId(null)
-    setCarrinho([]); setCarrinhoErro(null); setShowCarrinho(false)
-    if (gravando) cancelarGravacao()
-    if (audioPreview) descartarAudioGravado()
-    if (!selectedId) { setMensagens([]); return }
+  /* ── Carrega mensagens (reutilizável pelo "Tentar de novo") ──
+     Busca as 200 mais RECENTES (desc) e inverte pra render em ordem
+     cronológica -- antes buscava as 200 mais ANTIGAS (asc + limit), então
+     toda conversa com mais de 200 mensagens nunca mostrava nada recente.
+     Em erro, guarda erroMensagens e NÃO zera a lista: conversa com falha de
+     carga nunca pode parecer conversa vazia. */
+  async function carregarMensagens(contatoId: string) {
     setLoadingMsgs(true)
-    supabase
+    setErroMensagens(null)
+    const { data, error } = await supabase
+      .from('whatsapp_mensagens')
+      .select('id, contato_id, direcao, tipo, conteudo, status, timestamp, message_id, raw')
+      .eq('contato_id', contatoId)
+      .order('timestamp', { ascending: false })
+      .limit(200)
+    setLoadingMsgs(false)
+    if (error) {
+      setErroMensagens(error.message || 'Não consegui carregar as mensagens.')
+      return
+    }
+    const lista = ((data ?? []) as Mensagem[]).reverse()
+    setMensagens(lista)
+    setTemAnteriores(lista.length >= 200)
+  }
+
+  /* Mais 200 antes da mais antiga carregada; prepend sem duplicar por id e
+     sem rolar pro fim (flag segura o useEffect de scroll uma vez). */
+  async function carregarMensagensAnteriores() {
+    if (!selectedId || carregandoAnteriores || mensagens.length === 0) return
+    const maisAntiga = mensagens[0]
+    setCarregandoAnteriores(true)
+    const { data, error } = await supabase
       .from('whatsapp_mensagens')
       .select('id, contato_id, direcao, tipo, conteudo, status, timestamp, message_id, raw')
       .eq('contato_id', selectedId)
+      .lt('timestamp', maisAntiga.timestamp)
       .order('timestamp', { ascending: false })
       .limit(200)
-      .then(({ data }) => {
-        /* Busca as 200 mais RECENTES (desc) e inverte pra render em ordem
-           cronológica -- antes buscava as 200 mais ANTIGAS (asc + limit),
-           então toda conversa com mais de 200 mensagens nunca mostrava nada
-           recente (e, pra "respondendo a...", a mensagem citada quase
-           sempre ficava de fora do que foi carregado). */
-        setMensagens(((data ?? []) as Mensagem[]).reverse())
-        setLoadingMsgs(false)
-      })
+    setCarregandoAnteriores(false)
+    if (error) {
+      setErroMensagens(error.message || 'Não consegui carregar as mensagens anteriores.')
+      return
+    }
+    const antigas = ((data ?? []) as Mensagem[]).reverse()
+    setTemAnteriores(antigas.length >= 200)
+    const idsAtuais = new Set(mensagens.map(m => m.id))
+    const novas = antigas.filter(m => !idsAtuais.has(m.id))
+    if (novas.length === 0) return
+    naoRolarProFimRef.current = true
+    setMensagens(prev => {
+      const ids = new Set(prev.map(m => m.id))
+      return [...novas.filter(m => !ids.has(m.id)), ...prev]
+    })
+  }
+
+  /* ── Carrega mensagens ao selecionar contato ── */
+  useEffect(() => {
+    setReplyTo(null); setAcaoMsgId(null); setBotoesResposta([])
+    setCarrinho([]); setCarrinhoErro(null); setShowCarrinho(false)
+    if (gravando) cancelarGravacao()
+    if (audioPreview) descartarAudioGravado()
+    if (!selectedId) { setMensagens([]); setErroMensagens(null); setTemAnteriores(false); return }
+    carregarMensagens(selectedId)
     supabase
       .from('whatsapp_contatos')
       .update({ nao_lidas: 0 })
@@ -668,8 +774,10 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     }).catch(() => null)
   }, [selectedId])
 
-  /* ── Scroll para o fim ao chegar nova mensagem ── */
+  /* ── Scroll para o fim ao chegar nova mensagem ──
+     Exceção: prepend de mensagens anteriores não rola (flag de um disparo). */
   useEffect(() => {
+    if (naoRolarProFimRef.current) { naoRolarProFimRef.current = false; return }
     setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60)
   }, [mensagens.length])
 
@@ -773,7 +881,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     if (!input.trim() || !selectedContato || sending) return
     const text = input.trim()
     const citada = replyTo
+    const botoes = botoesResposta
     setInput('')
+    setBotoesResposta([])
     setReplyTo(null)
     setSending(true)
     setSendError(null)
@@ -790,7 +900,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
       conteudo: text,
       status: 'enviada',
       timestamp: new Date().toISOString(),
-      raw: citada?.message_id ? { context: { id: citada.message_id } } : null,
+      raw: botoes.length > 0
+        ? { interativo: { tipo: 'botoes', opcoes: botoes }, ...(citada?.message_id ? { context: { id: citada.message_id } } : {}) }
+        : citada?.message_id ? { context: { id: citada.message_id } } : null,
     }
     setMensagens(prev => [...prev, msgOtimista])
     setContatos(cs => cs.map(c => c.id === selectedContato.id
@@ -799,26 +911,38 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     ))
 
     try {
-      const res = await fetch('/api/whatsapp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: override ?? selectedContato.phone,
-          message: text,
-          contatoId: selectedContato.id,
-          contextMessageId: citada?.message_id ?? undefined,
-        }),
-      })
+      /* Com botões da resposta pronta, vai pela rota de botões; sem, texto
+         normal. (Citação não vai junto nos botões -- a rota não aceita.) */
+      const res = botoes.length > 0
+        ? await fetch('/api/whatsapp/mensagens/botoes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              phone: override ?? selectedContato.phone,
+              contatoId: selectedContato.id,
+              corpo: text, tipo: 'botoes', opcoes: botoes,
+            }),
+          })
+        : await fetch('/api/whatsapp/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              phone: override ?? selectedContato.phone,
+              message: text,
+              contatoId: selectedContato.id,
+              contextMessageId: citada?.message_id ?? undefined,
+            }),
+          })
       if (!res.ok) {
         const errText = await res.text()
         setSendError(errText || `Erro ${res.status}`)
-        setInput(text); setReplyTo(citada)
+        setInput(text); setReplyTo(citada); setBotoesResposta(botoes)
         setMensagens(prev => prev.filter(m => m.id !== msgOtimista.id))
         setTimeout(() => setSendError(null), 8000)
       }
     } catch (e) {
       setSendError('Falha de conexão')
-      setInput(text); setReplyTo(citada)
+      setInput(text); setReplyTo(citada); setBotoesResposta(botoes)
       setMensagens(prev => prev.filter(m => m.id !== msgOtimista.id))
       setTimeout(() => setSendError(null), 6000)
     } finally {
@@ -1138,6 +1262,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     setQuadroAberto(true)
     setQuadroLoading(true)
     setQuadroItens([])
+    setPrecoTexto({})
     setQuadroOrigemId(null)
     setQuadroTrocaTamanho('')
     try {
@@ -1150,7 +1275,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
         return
       }
       setQuadroOrigemId(d.ofertaId)
-      setQuadroItens((d.itens as ItemQuadro[]).map(it => ({ ...it, removido: it.esgotado })))
+      const itensQuadro = (d.itens as ItemQuadro[]).map(it => ({ ...it, removido: it.esgotado }))
+      setQuadroItens(itensQuadro)
+      setPrecoTexto(Object.fromEntries(itensQuadro.map(it => [it.estoque_id, it.preco_por != null ? it.preco_por.toFixed(2).replace('.', ',') : ''])))
     } catch {
       setSendError('Falha ao copiar a oferta')
       setTimeout(() => setSendError(null), 6000)
@@ -1168,9 +1295,38 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     setQuadroItens(prev => prev.map(it => it.estoque_id === estoqueId && !it.esgotado ? { ...it, removido: false } : it))
   }
 
-  function definirPrecoQuadro(estoqueId: string, precoPor: string) {
-    const n = Number(precoPor.replace(',', '.'))
-    setQuadroItens(prev => prev.map(it => it.estoque_id === estoqueId ? { ...it, preco_por: Number.isFinite(n) ? n : it.preco_por } : it))
+  /* Preço do quadro: enquanto digita guarda só o texto cru (dígitos, vírgula
+     e ponto); parseia e reformata no blur. Aceita milhar ("1.299,90") e
+     decimal com ponto ("1299.90"). Inválido/vazio volta ao valor anterior. */
+  function digitarPrecoQuadro(estoqueId: string, texto: string) {
+    if (!/^[\d.,]*$/.test(texto)) return
+    setPrecoTexto(prev => ({ ...prev, [estoqueId]: texto }))
+  }
+
+  function confirmarPrecoQuadro(it: ItemQuadro) {
+    const texto = (precoTexto[it.estoque_id] ?? '').trim()
+    const anterior = it.preco_por != null ? it.preco_por.toFixed(2).replace('.', ',') : ''
+    if (!texto) {
+      setPrecoTexto(prev => ({ ...prev, [it.estoque_id]: anterior }))
+      return
+    }
+    let normalizado: string
+    if (texto.includes(',')) {
+      /* Vírgula é o decimal; pontos antes dela são milhar. */
+      normalizado = texto.replace(/\./g, '').replace(',', '.')
+    } else if (/^\d{1,3}(\.\d{3})+$/.test(texto)) {
+      /* Só pontos em grupos de 3 = milhar sem centavos ("1.299"). */
+      normalizado = texto.replace(/\./g, '')
+    } else {
+      normalizado = texto
+    }
+    const n = Number(normalizado)
+    if (!Number.isFinite(n) || n < 0) {
+      setPrecoTexto(prev => ({ ...prev, [it.estoque_id]: anterior }))
+      return
+    }
+    setQuadroItens(prev => prev.map(x => x.estoque_id === it.estoque_id ? { ...x, preco_por: n } : x))
+    setPrecoTexto(prev => ({ ...prev, [it.estoque_id]: n.toFixed(2).replace('.', ',') }))
   }
 
   /* Troca o tamanho desejado de todas as peças ainda no quadro pro mesmo
@@ -1231,6 +1387,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     setQuadroAberto(true)
     setQuadroLoading(true)
     setQuadroItens([])
+    setPrecoTexto({})
     setQuadroOrigemId(null)
     setQuadroTrocaTamanho('')
     try {
@@ -1245,7 +1402,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
         setQuadroAberto(false)
         return
       }
-      setQuadroItens((d.itens as ItemQuadro[]).map(it => ({ ...it, removido: it.esgotado })))
+      const itensQuadro = (d.itens as ItemQuadro[]).map(it => ({ ...it, removido: it.esgotado }))
+      setQuadroItens(itensQuadro)
+      setPrecoTexto(Object.fromEntries(itensQuadro.map(it => [it.estoque_id, it.preco_por != null ? it.preco_por.toFixed(2).replace('.', ',') : ''])))
     } catch {
       setSendError('Falha ao copiar as ofertas.')
       setTimeout(() => setSendError(null), 6000)
@@ -1294,6 +1453,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     setResumoEncaminhar(null)
     setTemplateEscolhido('')
     setResultadoEncaminhar(null)
+    setOfertaEncaminhada(false)
     setJanelaAbertaIds(null)
     setShowEscolherContatos(true)
     try {
@@ -1326,6 +1486,8 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     setEncMsgSelecionados(new Map())
     setEncMsgResultado(null)
     setEncMsgJanela(null)
+    setEncMsgTemplate('')
+    setEncMsgEnviado(false)
     setAcaoMsgId(null)
     try {
       const res = await fetch('/api/whatsapp/ofertas/encaminhar/janela', {
@@ -1340,6 +1502,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   }
 
   function toggleEncMsgSelecionado(c: Contato) {
+    setEncMsgEnviado(false)  // trocar a seleção reabilita o confirmar
     setEncMsgSelecionados(prev => {
       const s = new Map(prev)
       if (s.has(c.id)) s.delete(c.id); else s.set(c.id, c)
@@ -1347,25 +1510,54 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     })
   }
 
+  /* Selecionados fora da janela de 24h -- esses recebem template primeiro. */
+  const encMsgForaCount = encMsgJanela
+    ? [...encMsgSelecionados.keys()].filter(id => !encMsgJanela.has(id)).length
+    : 0
+
+  /* Havendo alguém fora da janela, carrega os templates aprovados (mesmo
+     fetch de prepararResumoEncaminhar). */
+  useEffect(() => {
+    if (encMsgForaCount === 0 || templatesAprovados.length > 0) return
+    fetch('/api/whatsapp/templates').then(r => r.json()).catch(() => null)
+      .then(rt => {
+        if (rt?.ok) setTemplatesAprovados((rt.templates ?? []).filter((t: { status?: string }) => t.status === 'APPROVED'))
+      })
+  }, [encMsgForaCount, templatesAprovados.length])
+
   async function confirmarEncaminharMensagem() {
-    if (!encaminharMsg || encMsgSelecionados.size === 0) return
+    if (!encaminharMsg || encMsgSelecionados.size === 0 || encMsgEnviando || encMsgEnviado) return
+    if (encMsgForaCount > 0 && !encMsgTemplate) {
+      setEncMsgResultado('Escolha um template pra quem está fora da janela de 24h.')
+      return
+    }
     setEncMsgEnviando(true)
     setEncMsgResultado(null)
     try {
       const res = await fetch('/api/whatsapp/mensagens/encaminhar', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mensagemId: encaminharMsg.id, contatoIds: [...encMsgSelecionados.keys()] }),
+        body: JSON.stringify({
+          mensagemId: encaminharMsg.id,
+          contatoIds: [...encMsgSelecionados.keys()],
+          templateName: encMsgTemplate || undefined,
+        }),
       })
       const d = await res.json().catch(() => null)
       if (!d?.ok) { setEncMsgResultado(d?.erro || 'Falha ao encaminhar.'); return }
-      const resultados = d.resultados as { contatoId: string; ok: boolean; erro?: string }[]
-      const okCount = resultados.filter(r => r.ok).length
+      const resultados = d.resultados as { contatoId: string; ok: boolean; modo?: 'mensagem' | 'template'; erro?: string }[]
+      const direto = resultados.filter(r => r.ok && r.modo !== 'template').length
+      const viaTemplate = resultados.filter(r => r.ok && r.modo === 'template').length
       const falhas = resultados.filter(r => !r.ok)
+      const partes: string[] = []
+      if (direto > 0) partes.push(`${direto} receberam direto`)
+      if (viaTemplate > 0) partes.push(`${viaTemplate} receberam template primeiro`)
       setEncMsgResultado(
-        falhas.length === 0
-          ? `Encaminhado pra ${okCount} contato(s) ✅`
-          : `Encaminhado pra ${okCount} de ${resultados.length}. ${falhas.length} falharam (${[...new Set(falhas.map(f => f.erro))].join(', ')}).`
+        (partes.length > 0 ? `Encaminhado: ${partes.join(', ')} ✅` : 'Ninguém recebeu.') +
+        (falhas.length > 0 ? ` ${falhas.length} falharam (${[...new Set(falhas.map(f => f.erro))].join(', ')}).` : '')
       )
+      /* Sucesso (pelo menos um recebeu): trava o confirmar pra não duplicar;
+         trocar a seleção ou fechar/reabrir reabilita. */
+      if (direto + viaTemplate > 0) setEncMsgEnviado(true)
     } catch {
       setEncMsgResultado('Falha ao encaminhar.')
     } finally {
@@ -1546,6 +1738,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   }
 
   function toggleContatoSelecionado(c: Contato) {
+    setOfertaEncaminhada(false)  // trocar a seleção reabilita o confirmar
     setContatosSelecionados(prev => {
       const s = new Map(prev)
       if (s.has(c.id)) s.delete(c.id); else s.set(c.id, c)
@@ -1589,7 +1782,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   }
 
   async function confirmarEncaminhar() {
-    if (!resumoEncaminhar) return
+    if (!resumoEncaminhar || encaminhando || ofertaEncaminhada) return
     if (resumoEncaminhar.fora.length > 0 && !templateEscolhido) {
       setResultadoEncaminhar('Escolha um template pra quem está fora da janela de 24h.')
       return
@@ -1611,6 +1804,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
       if (!d.ok) { setResultadoEncaminhar('Falha ao encaminhar a oferta.'); return }
       const falhas = (d.resultados ?? []).filter((r: { ok: boolean }) => !r.ok).length
       setResultadoEncaminhar(falhas > 0 ? `Encaminhado — ${falhas} falharam.` : 'Oferta encaminhada!')
+      /* Trava o confirmar até fechar/trocar a seleção -- segundo clique não
+         manda a oferta de novo (o modal fecha sozinho em 1,5s). */
+      setOfertaEncaminhada(true)
       setTimeout(() => { setShowEscolherContatos(false); setQuadroAberto(false) }, 1500)
     } catch {
       setResultadoEncaminhar('Falha ao encaminhar a oferta.')
@@ -1653,23 +1849,31 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     setFotoSel(new Map())
     setFotoDescontos({})
     setFotoBusca('')
+    setFotoErro(null)
     await carregarProdutosFoto('')
   }
 
   async function carregarProdutosFoto(q: string) {
     if (!selectedContato) return
     setFotoLoading(true)
+    setFotoErro(null)
     try {
       const res = await fetch('/api/whatsapp/produtos-foto', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contatoId: selectedContato.id, q }),
       })
       const d = await res.json().catch(() => ({}))
+      if (!res.ok || d?.ok === false) {
+        /* Falha não vira "nenhum produto": mostra erro + tentar de novo e
+           mantém os itens anteriores, se já houver. */
+        setFotoErro(d?.erro || `Não consegui buscar os produtos (erro ${res.status}).`)
+        return
+      }
       setFotoItens(d?.itens ?? [])
       setFotoTotal(d?.total ?? (d?.itens?.length ?? 0))
       setFotoSemFoto(d?.semFoto ?? 0)
     } catch {
-      setFotoItens([])
+      setFotoErro('Falha de conexão ao buscar os produtos.')
     } finally {
       setFotoLoading(false)
     }
@@ -1874,9 +2078,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                       onClick={() => iniciarConversa(c.telefone!, c.nome)}
                       className="w-full flex items-center gap-3 px-4 py-3 hover:bg-zinc-800/60 transition cursor-pointer text-left border-b border-zinc-800/30"
                     >
-                      <div className="w-9 h-9 rounded-full bg-[#C79A54]/20 text-[#E0B36A] flex items-center justify-center text-sm font-semibold shrink-0 uppercase">
-                        {c.nome[0]}
-                      </div>
+                      <AvatarContato nome={c.nome} seed={c.telefone ?? c.id} tamanho={9} />
                       <div>
                         <p className="text-sm font-medium">{c.nome}</p>
                         <p className="text-xs text-zinc-500">{c.telefone}</p>
@@ -1907,12 +2109,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                   selectedId === c.id ? 'bg-zinc-800' : 'hover:bg-zinc-800/50'
                 }`}
               >
-                <div className={`w-10 h-10 rounded-full ${corAvatar(nomeExibicao(c))} flex items-center justify-center shrink-0 text-sm font-semibold uppercase select-none overflow-hidden`}>
-                  {c.foto_url
-                    ? <img src={c.foto_url} alt="" className="w-full h-full object-cover" onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
-                    : nomeExibicao(c)[0]
-                  }
-                </div>
+                <AvatarContato nome={nomeExibicao(c)} seed={c.phone || c.jid || c.id} fotoUrl={c.foto_url} tamanho={10} />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-baseline justify-between gap-1">
                     <span className="flex items-center gap-1 min-w-0">
@@ -1965,12 +2162,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                     <path d="M19 12H5M12 5l-7 7 7 7"/>
                   </svg>
                 </button>
-                <div className={`w-9 h-9 rounded-full ${corAvatar(nomeExibicao(selectedContato))} flex items-center justify-center text-sm font-semibold uppercase select-none overflow-hidden`}>
-                  {selectedContato.foto_url
-                    ? <img src={selectedContato.foto_url} alt="" className="w-full h-full object-cover" onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
-                    : nomeExibicao(selectedContato)[0]
-                  }
-                </div>
+                <AvatarContato nome={nomeExibicao(selectedContato)} seed={selectedContato.phone || selectedContato.jid || selectedContato.id} fotoUrl={selectedContato.foto_url} tamanho={9} />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
                     <p className="text-sm font-semibold leading-tight truncate">{nomeExibicao(selectedContato)}</p>
@@ -2055,8 +2247,31 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                 {loadingMsgs && (
                   <p className="text-center text-zinc-600 text-sm py-12">Carregando...</p>
                 )}
-                {!loadingMsgs && mensagens.length === 0 && (
+                {erroMensagens && !loadingMsgs && (
+                  <div className="mx-auto max-w-sm my-6 px-4 py-3 bg-red-500/10 border border-red-500/20 rounded-xl text-center">
+                    <p className="text-sm text-red-400">Não consegui carregar as mensagens.</p>
+                    <p className="text-[11px] text-zinc-500 mt-0.5 break-words">{erroMensagens}</p>
+                    <button
+                      onClick={() => selectedId && carregarMensagens(selectedId)}
+                      className="mt-2 text-xs font-semibold text-[#16151A] bg-[#C79A54] hover:bg-[#d8ac68] rounded-lg px-3 py-1.5 transition cursor-pointer"
+                    >
+                      Tentar de novo
+                    </button>
+                  </div>
+                )}
+                {!loadingMsgs && !erroMensagens && mensagens.length === 0 && (
                   <p className="text-center text-zinc-700 text-sm py-12">Nenhuma mensagem ainda.</p>
+                )}
+                {temAnteriores && mensagens.length > 0 && (
+                  <div className="flex justify-center py-1">
+                    <button
+                      onClick={carregarMensagensAnteriores}
+                      disabled={carregandoAnteriores}
+                      className="text-[11px] font-medium text-[#E0B36A] bg-zinc-800/80 border border-zinc-700 hover:border-[#C79A54]/60 disabled:opacity-40 rounded-full px-3 py-1 transition cursor-pointer"
+                    >
+                      {carregandoAnteriores ? 'Carregando…' : 'Carregar mensagens anteriores'}
+                    </button>
+                  </div>
                 )}
                 {mensagens.map((m, idx) => {
                   const enviada = m.direcao === 'enviada'
@@ -2070,6 +2285,12 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                   const prevRaw = prevMsg ? ((prevMsg.raw ?? (prevMsg as unknown as Record<string, unknown>).raw) as Record<string, unknown> | null | undefined) : null
                   const prevOfertaId = (prevRaw?.image as Record<string, unknown> | undefined)?.ofertaId as string | undefined
                   const mostrarCopiarOferta = m.tipo === 'imagem' && enviada && !!ofertaIdMsg && ofertaIdMsg !== prevOfertaId
+                  /* Separador quando muda o dia (e na primeira mensagem) */
+                  const separadorData = (!prevMsg || !mesmoDiaCalendario(prevMsg.timestamp, m.timestamp)) ? (
+                    <div className="flex justify-center py-1.5">
+                      <span className="text-[10px] font-medium text-zinc-400 bg-zinc-800/80 border border-zinc-700/60 rounded-full px-2.5 py-0.5">{rotuloDia(m.timestamp)}</span>
+                    </div>
+                  ) : null
                   const audioUrl = (raw?.audio as Record<string, unknown> | undefined)?.audioUrl as string | undefined
                   const videoUrl = (raw?.video as Record<string, unknown> | undefined)?.videoUrl as string | undefined
                   const stickerUrl = (raw?.sticker as Record<string, unknown> | undefined)?.stickerUrl as string | undefined
@@ -2080,10 +2301,13 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                   /* Reação (emoji): mostra como notinha central, não como balão */
                   if (m.tipo === 'reacao') {
                     return (
-                      <div key={m.id} className="flex justify-center py-0.5">
-                        <span className="text-xs text-zinc-400 bg-zinc-800/60 rounded-full px-3 py-1">
-                          {enviada ? 'Você' : (selectedContato?.nome ?? 'Cliente')} {m.conteudo}
-                        </span>
+                      <div key={m.id}>
+                        {separadorData}
+                        <div className="flex justify-center py-0.5">
+                          <span className="text-xs text-zinc-400 bg-zinc-800/60 rounded-full px-3 py-1">
+                            {enviada ? 'Você' : (selectedContato?.nome ?? 'Cliente')} {m.conteudo}
+                          </span>
+                        </div>
                       </div>
                     )
                   }
@@ -2163,6 +2387,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
 
                   return (
                     <div key={m.id} ref={el => { if (el) msgRefs.current.set(m.id, el); else msgRefs.current.delete(m.id) }}>
+                      {separadorData}
                       {mostrarCopiarOferta && (
                         <div className="flex justify-end mb-1">
                           <button
@@ -2344,6 +2569,17 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
               {janelaFechadaAudio && (
                 <div className="mx-3 mb-1 px-3 py-2 bg-amber-500/10 border border-amber-500/20 rounded-lg text-xs text-amber-400">
                   Esse contato está fora da janela de 24h — só dá pra mandar um template, áudio livre não vai chegar.
+                </div>
+              )}
+              {botoesResposta.length > 0 && (
+                <div className="mx-3 mb-1 flex items-center gap-2 px-3 py-2 bg-[#C79A54]/10 border border-[#C79A54]/30 rounded-lg">
+                  <span className="text-[11px] font-semibold text-[#E0B36A] shrink-0">Botões:</span>
+                  <span className="flex flex-wrap gap-1.5 min-w-0 flex-1">
+                    {botoesResposta.map(b => (
+                      <span key={b} className="text-[11px] text-zinc-200 bg-zinc-800 border border-zinc-700 rounded-full px-2 py-0.5">{b}</span>
+                    ))}
+                  </span>
+                  <button onClick={() => setBotoesResposta([])} title="Remover botões" className="text-zinc-500 hover:text-white shrink-0 text-lg leading-none">✕</button>
                 </div>
               )}
               {replyTo && (
@@ -2562,7 +2798,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                     className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-4 py-2.5 text-sm placeholder-zinc-500 outline-none focus:border-[#C79A54] [color-scheme:dark]"
                   />
                   <p className="text-[11px] text-zinc-600">Selecione as fotos e clique em Revisar — o desconto de cada produto você ajusta na tela seguinte.</p>
-                  {!fotoLoading && (
+                  {!fotoLoading && !fotoErro && (
                     <p className="text-[11px] text-zinc-500">
                       {fotoTotal} produto{fotoTotal === 1 ? '' : 's'} com foto encontrado{fotoTotal === 1 ? '' : 's'}
                       {fotoTotal > fotoItens.length ? ` — mostrando os ${fotoItens.length} primeiros, refine a busca pra ver o resto` : ''}
@@ -2572,9 +2808,20 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                 </div>
 
                 <div className="flex-1 overflow-y-auto px-3 pb-3">
+                  {fotoErro && !fotoLoading && (
+                    <div className="mx-auto max-w-sm my-4 px-4 py-3 bg-red-500/10 border border-red-500/20 rounded-xl text-center">
+                      <p className="text-sm text-red-400">{fotoErro}</p>
+                      <button
+                        onClick={() => carregarProdutosFoto(fotoBusca)}
+                        className="mt-2 text-xs font-semibold text-[#16151A] bg-[#C79A54] hover:bg-[#d8ac68] rounded-lg px-3 py-1.5 transition cursor-pointer"
+                      >
+                        Tentar de novo
+                      </button>
+                    </div>
+                  )}
                   {fotoLoading ? (
                     <p className="text-sm text-zinc-500 text-center py-8">Carregando...</p>
-                  ) : fotoItens.length === 0 ? (
+                  ) : fotoItens.length === 0 && !fotoErro ? (
                     <p className="text-sm text-zinc-500 text-center py-8">Nenhum produto com foto encontrado.{fotoBusca ? '' : ' Cadastre fotos na biblioteca.'}</p>
                   ) : (
                     <div className="grid grid-cols-2 gap-2">
@@ -2830,8 +3077,10 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                           )}
                           <span className="text-zinc-400">R$</span>
                           <input
-                            value={it.preco_por != null ? it.preco_por.toFixed(2).replace('.', ',') : ''}
-                            onChange={e => definirPrecoQuadro(it.estoque_id, e.target.value)}
+                            value={precoTexto[it.estoque_id] ?? (it.preco_por != null ? it.preco_por.toFixed(2).replace('.', ',') : '')}
+                            onChange={e => digitarPrecoQuadro(it.estoque_id, e.target.value)}
+                            onBlur={() => confirmarPrecoQuadro(it)}
+                            inputMode="decimal"
                             className="w-20 bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-xs outline-none focus:border-[#C79A54] [color-scheme:dark]"
                           />
                         </div>
@@ -2992,15 +3241,15 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                   {resultadoEncaminhar && <p className="text-sm text-[#E0B36A]">{resultadoEncaminhar}</p>}
                 </div>
                 <div className="p-3 border-t border-zinc-800 flex items-center gap-2 shrink-0">
-                  <button onClick={() => setResumoEncaminhar(null)} className="text-xs text-zinc-400 hover:text-white border border-zinc-700 rounded-lg px-3 py-2.5 transition cursor-pointer shrink-0">
+                  <button onClick={() => { setResumoEncaminhar(null); setOfertaEncaminhada(false) }} className="text-xs text-zinc-400 hover:text-white border border-zinc-700 rounded-lg px-3 py-2.5 transition cursor-pointer shrink-0">
                     ← Voltar
                   </button>
                   <button
                     onClick={confirmarEncaminhar}
-                    disabled={encaminhando}
+                    disabled={encaminhando || ofertaEncaminhada}
                     className="flex-1 text-sm font-semibold bg-[#C79A54] hover:bg-[#d8ac68] disabled:opacity-40 disabled:cursor-not-allowed rounded-lg py-2.5 transition cursor-pointer"
                   >
-                    {encaminhando ? 'Enviando…' : 'Confirmar envio'}
+                    {encaminhando ? 'Enviando…' : ofertaEncaminhada ? 'Enviado ✓' : 'Confirmar envio'}
                   </button>
                 </div>
               </>
@@ -3047,7 +3296,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                           <span className="text-sm truncate">{cli?.nome ?? c.nome ?? c.phone}</span>
                           {encMsgJanela && (
                             <span className={`text-[10px] font-medium shrink-0 ${dentro ? 'text-emerald-400' : 'text-amber-500'}`}>
-                              {dentro ? 'janela aberta' : 'fora da janela'}
+                              {dentro ? 'janela aberta' : 'fora da janela (vai template)'}
                             </span>
                           )}
                         </div>
@@ -3062,13 +3311,28 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                 })}
             </div>
             <div className="p-3 border-t border-zinc-800 shrink-0 space-y-2">
+              {encMsgForaCount > 0 && (
+                <div>
+                  <p className="text-xs text-amber-400 mb-1.5">
+                    ⏳ {encMsgForaCount} selecionado(s) fora da janela de 24h — recebem um template primeiro e a mensagem fica pendente pra quando responderem.
+                  </p>
+                  <select
+                    value={encMsgTemplate}
+                    onChange={e => setEncMsgTemplate(e.target.value)}
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm outline-none focus:border-[#C79A54] [color-scheme:dark]"
+                  >
+                    <option value="">Selecione um template…</option>
+                    {templatesAprovados.map(t => <option key={t.name} value={t.name}>{t.name}</option>)}
+                  </select>
+                </div>
+              )}
               {encMsgResultado && <p className="text-sm text-[#E0B36A]">{encMsgResultado}</p>}
               <button
                 onClick={confirmarEncaminharMensagem}
-                disabled={encMsgSelecionados.size === 0 || encMsgEnviando}
+                disabled={encMsgSelecionados.size === 0 || encMsgEnviando || encMsgEnviado || (encMsgForaCount > 0 && !encMsgTemplate)}
                 className="w-full text-sm font-semibold bg-[#C79A54] hover:bg-[#d8ac68] disabled:opacity-40 disabled:cursor-not-allowed rounded-lg py-2.5 transition cursor-pointer"
               >
-                {encMsgEnviando ? 'Enviando…' : `Encaminhar pra ${encMsgSelecionados.size} contato(s)`}
+                {encMsgEnviando ? 'Enviando…' : encMsgEnviado ? 'Encaminhado ✓' : `Encaminhar pra ${encMsgSelecionados.size} contato(s)`}
               </button>
             </div>
           </div>
