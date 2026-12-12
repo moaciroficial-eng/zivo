@@ -15,13 +15,28 @@ test('agente: sem chave configurada ninguém entra (fail-closed)', () => {
   assert.equal(agenteConfigurado({ AGENTE_API_KEY: 'x' }), false)
 })
 
-test('agente: chave certa entra, errada não; loja é explícita, sem fallback', () => {
+test('agente: chave certa entra, errada não; loja é explícita, sem chute', () => {
   assert.equal(agenteAutorizado('Bearer chave-do-agente', ENV), true)
   assert.equal(agenteAutorizado('Bearer outra', ENV), false)
   assert.equal(agenteAutorizado(null, ENV), false)
   assert.equal(agenteUserId(ENV), ENV.AGENTE_USER_ID)
   assert.equal(agenteUserId({ AGENTE_USER_ID: 'loja-original' }), null)
   assert.equal(agenteUserId({}), null)
+})
+
+test('agente: sem AGENTE_USER_ID reaproveita o WHATSAPP_USER_ID já configurado', () => {
+  const loja = '123e4567-e89b-12d3-a456-426614174001'
+  assert.equal(agenteUserId({ WHATSAPP_USER_ID: loja }), loja)
+  assert.equal(agenteConfigurado({ AGENTE_API_KEY: 'x', WHATSAPP_USER_ID: loja }), true)
+  // AGENTE_USER_ID explícito ganha do WHATSAPP_USER_ID.
+  assert.equal(
+    agenteUserId({ AGENTE_USER_ID: ENV.AGENTE_USER_ID, WHATSAPP_USER_ID: loja }),
+    ENV.AGENTE_USER_ID,
+  )
+  // Explícito inválido fecha a portinha: não cai para o outro.
+  assert.equal(agenteUserId({ AGENTE_USER_ID: 'errado', WHATSAPP_USER_ID: loja }), null)
+  assert.equal(agenteUserId({ WHATSAPP_USER_ID: 'errado' }), null)
+  assert.equal(agenteConfigurado({ AGENTE_API_KEY: 'x', WHATSAPP_USER_ID: 'errado' }), false)
 })
 
 test('rascunho inválido: sem item, sem tamanho, pagamento errado, crediário sem cliente', () => {
