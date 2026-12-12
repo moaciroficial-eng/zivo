@@ -8,6 +8,7 @@ import { clienteServeProduto } from '@/lib/tamanhos'
 import type { ProdutoResolvido } from '@/lib/ofertas'
 import { VAPID_PUBLIC_KEY } from '@/lib/push-public'
 import { iniciaisContato, indiceCorAvatar } from '@/lib/avatar-contato'
+import PlayerAudio from './PlayerAudio'
 
 type Contato = {
   id: string
@@ -2292,6 +2293,8 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                     </div>
                   ) : null
                   const audioUrl = (raw?.audio as Record<string, unknown> | undefined)?.audioUrl as string | undefined
+                  const audioDuracaoBruta = (raw?.audio as Record<string, unknown> | undefined)?.duracaoSeg
+                  const audioDuracao = typeof audioDuracaoBruta === 'number' ? audioDuracaoBruta : null
                   const videoUrl = (raw?.video as Record<string, unknown> | undefined)?.videoUrl as string | undefined
                   const stickerUrl = (raw?.sticker as Record<string, unknown> | undefined)?.stickerUrl as string | undefined
                   const docObj = raw?.document as Record<string, unknown> | undefined
@@ -2479,12 +2482,30 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                         {m.tipo === 'video' && videoUrl && (
                           <video controls src={videoUrl} className="max-w-full max-h-64" />
                         )}
-                        {/* Áudio */}
-                        {m.tipo === 'audio' && audioUrl && (
-                          <div className="px-3 pt-2">
-                            <audio controls src={audioUrl} className="w-full h-8" />
+                        {/* Áudio (recebido do cliente ou nota de voz enviada):
+                            player próprio Fio de Ouro -- o nativo do navegador
+                            ficava estranho/espremido no balão, sem velocidade
+                            e com vários tocando ao mesmo tempo. */}
+                        {m.tipo === 'audio' && (audioUrl ? (
+                          <div className="px-3 pt-2.5">
+                            <PlayerAudio
+                              src={audioUrl}
+                              duracaoInicial={audioDuracao}
+                              variante={enviada ? 'enviada' : 'recebida'}
+                            />
                           </div>
-                        )}
+                        ) : (
+                          /* Sem URL (download da mídia falhou no webhook):
+                             antes sobrava um balão vazio, só com a hora. */
+                          <div className="px-3 pt-2.5 flex items-center gap-2 opacity-70">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+                              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                              <line x1="12" y1="19" x2="12" y2="22" />
+                            </svg>
+                            <span className="text-xs">Áudio indisponível</span>
+                          </div>
+                        ))}
                         {/* Documento */}
                         {m.tipo === 'documento' && (
                           docUrl ? (
@@ -2616,9 +2637,15 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                     className="text-zinc-400 hover:text-red-400 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-xl px-3 py-2.5 transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                   </button>
-                  <div className="flex-1 flex items-center gap-2 bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-1.5 min-w-0">
-                    <audio controls src={audioPreview.url} className="flex-1 h-8 min-w-0" />
-                    <span className="text-xs text-zinc-500 tabular-nums shrink-0">{fmtDuracao(audioPreview.duracao)}</span>
+                  <div className="flex-1 flex items-center bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-1.5 min-w-0">
+                    {/* Mesmo player da conversa pra conferir a gravação antes de enviar */}
+                    <PlayerAudio
+                      key={audioPreview.url}
+                      src={audioPreview.url}
+                      duracaoInicial={audioPreview.duracao}
+                      variante="previa"
+                      className="flex-1 min-w-0"
+                    />
                   </div>
                   <button onClick={enviarAudioGravado} disabled={enviandoAudio} title="Enviar áudio"
                     className="bg-[#C79A54] hover:bg-[#d8ac68] disabled:opacity-40 disabled:cursor-not-allowed text-[#16151A] rounded-xl px-3.5 py-2.5 transition-colors shrink-0">
