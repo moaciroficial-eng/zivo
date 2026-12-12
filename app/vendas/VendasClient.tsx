@@ -56,7 +56,18 @@ type EstoqueItem = {
   codigo_produto: string | null
   preco_venda: number | null
   preco_custo: number | null
+  preco_promocional?: number | null
+  promocao_valida_until?: string | null
   tamanhos: TamanhoQtd[] | null
+}
+
+/* Preço promocional vale sozinho enquanto não passou da validade (sem data = sem prazo) */
+function precoEfetivo(item: Pick<EstoqueItem, 'preco_venda' | 'preco_promocional' | 'promocao_valida_until'>): number | null {
+  const hoje = new Date().toISOString().slice(0, 10)
+  if (item.preco_promocional != null && (!item.promocao_valida_until || item.promocao_valida_until >= hoje)) {
+    return item.preco_promocional
+  }
+  return item.preco_venda
 }
 
 type EstoqueFlat = EstoqueItem & { _tamanho: string | null }
@@ -180,6 +191,10 @@ function labelMetodo(m: string): string {
   if (m === 'crediario') return 'Crediário'
   if (m.startsWith('credito_')) return `Crédito ${m.replace('credito_', '')}`
   return m
+}
+
+function origemLeadLabel(o: string): string {
+  return o === 'live' ? 'Live' : o === 'campanha' ? 'Campanha' : 'Orgânico'
 }
 
 function labelPagamento(fp: string): string {
@@ -570,6 +585,7 @@ export default function VendasClient({
   historicoCaixas,
   initialCrediarios,
   marcaPorCliente = {},
+  origemLeadPorCliente = {},
   fotoMap = {},
   modo = 'dono',
   fiscalAtivo = false,
@@ -583,6 +599,7 @@ export default function VendasClient({
   historicoCaixas: Caixa[]
   initialCrediarios: CrediarioItem[]
   marcaPorCliente?: Record<string, string>
+  origemLeadPorCliente?: Record<string, string>
   fotoMap?: Record<string, string>
   modo?: 'dono' | 'funcionaria'
   fiscalAtivo?: boolean
@@ -646,6 +663,7 @@ export default function VendasClient({
   const csvInput = useRef<HTMLInputElement>(null)
   const productSearchRef = useRef<HTMLInputElement>(null)
   const [filtro, setFiltro] = useState<Filtro>('mes')
+  const [soViaTerny, setSoViaTerny] = useState(false)
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
   const [caixa, setCaixa] = useState<Caixa | null>(caixaAtual)
@@ -749,7 +767,7 @@ export default function VendasClient({
   }
 
   function addFromSearch(item: EstoqueFlat) {
-    const preco = item.preco_venda != null ? String(item.preco_venda) : ''
+    const preco = precoEfetivo(item) != null ? String(precoEfetivo(item)) : ''
     const custo = item.preco_custo != null ? String(item.preco_custo) : ''
     const tamanhoStr = item._tamanho ? ` ${item._tamanho}` : ''
     const nome = item.nome + tamanhoStr + (item.marca ? ` (${item.marca})` : '')
@@ -1093,11 +1111,43 @@ export default function VendasClient({
     setDrawer(true)
   }
 
-  /* Atalho de 1 toque vindo de fora (ex.: Painel) — abre direto o Nova
-     Venda sem precisar entrar em Vendas e só então achar o botão. Lê via
-     window.location (não useSearchParams) pra não exigir Suspense aqui. */
+  /* Atalho de 1 toque vindo de fora (ex.: Painel, ou "Registrar venda dessa
+     peça" no quadrinho do WhatsApp) — abre direto o Nova Venda sem precisar
+     entrar em Vendas e só então achar o botão. Lê via window.location (não
+     useSearchParams) pra não exigir Suspense aqui. Opcionalmente já vem com
+     o produto (estoqueId/nome/tamanho/preco) e/ou o cliente pré-preenchidos. */
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get('nova') === '1') openNew()
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('nova') !== '1') return
+    openNew()
+
+    /* Carrinho do WhatsApp -- vários itens de uma vez (?itens=JSON) */
+    const itensParam = params.get('itens')
+    if (itensParam) {
+      try {
+        const itens = JSON.parse(itensParam) as { estoqueId?: string; nome: string; tamanho?: string; preco?: number }[]
+        if (itens.length > 0) {
+          setForm(f => ({
+            ...f,
+            produtos: itens.map(it => ({ ...EMPTY_PRODUTO, estoqueId: it.estoqueId ?? '', nome: it.nome, tamanho: it.tamanho ?? '', precoUnitario: it.preco != null ? String(it.preco) : '' })),
+          }))
+        }
+      } catch { /* JSON inválido -- ignora, abre o Nova Venda em branco */ }
+    }
+
+    const estoqueId = params.get('estoqueId') ?? ''
+    const nome = params.get('nome') ?? ''
+    const tamanho = params.get('tamanho') ?? ''
+    const preco = params.get('preco') ?? ''
+    if (!itensParam && (estoqueId || nome)) {
+      setForm(f => ({ ...f, produtos: [{ ...EMPTY_PRODUTO, estoqueId, nome, tamanho, precoUnitario: preco }] }))
+    }
+
+    const clienteId = params.get('clienteId')
+    if (clienteId) {
+      supabase.from('clientes').select('id, nome').eq('id', clienteId).maybeSingle()
+        .then(({ data }) => { if (data) setForm(f => ({ ...f, clienteId: data.id, clienteNome: data.nome, clienteSearch: data.nome })) })
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -1723,7 +1773,9 @@ export default function VendasClient({
     ? vendas.filter(v => { const d = v.data_venda.slice(0, 10); return d >= dateRange.start && d <= dateRange.end })
     : vendas
 
-  const filtered = vendasPeriodo.filter(v => v.cliente_nome.toLowerCase().includes(search.toLowerCase()))
+  const filtered = vendasPeriodo
+    .filter(v => v.cliente_nome.toLowerCase().includes(search.toLowerCase()))
+    .filter(v => !soViaTerny || (v.cliente_id && origemLeadPorCliente[v.cliente_id]))
   const totalReceita = vendasPeriodo.reduce((s, v) => s + Number(v.valor), 0)
   const ticketMedio = vendasPeriodo.length > 0 ? totalReceita / vendasPeriodo.length : 0
   const totalAReceber = crediarios.reduce((s, c) => {
@@ -1851,6 +1903,14 @@ export default function VendasClient({
               </button>
             )}
           </div>
+          <button
+            onClick={() => setSoViaTerny(v => !v)}
+            className={`text-sm px-3.5 py-1.5 rounded-lg font-medium transition cursor-pointer ${
+              soViaTerny ? 'bg-[#C79A54] text-[#16151A]' : 'text-zinc-400 bg-zinc-800 hover:text-white border border-zinc-700 hover:border-zinc-500'
+            }`}
+          >
+            🤖 Só via Terny
+          </button>
         </div>
 
         {/* Stats */}
@@ -2051,6 +2111,11 @@ export default function VendasClient({
                               {v.cliente_nome.charAt(0).toUpperCase()}
                             </span>
                             {v.cliente_nome}
+                            {v.cliente_id && origemLeadPorCliente[v.cliente_id] && (
+                              <span title={`via Terny — ${origemLeadPorCliente[v.cliente_id]}`} className="text-[10px] font-semibold text-[#E0B36A] bg-[#C79A54]/15 rounded px-1.5 py-0.5 shrink-0">
+                                🤖 {origemLeadLabel(origemLeadPorCliente[v.cliente_id])}
+                              </span>
+                            )}
                           </span>
                         </td>
                         <td className="px-4 py-3 font-semibold text-emerald-400 whitespace-nowrap">{formatBRL(Number(v.valor))}</td>
@@ -2427,8 +2492,8 @@ export default function VendasClient({
                                     {codigo && <span className="font-mono"> · ref {codigo}</span>}
                                   </p>
                                 </div>
-                                {unica && prod.preco_venda != null && (
-                                  <span className="text-emerald-400 text-xs shrink-0 mt-0.5">{formatBRL(prod.preco_venda)}</span>
+                                {unica && precoEfetivo(prod) != null && (
+                                  <span className="text-emerald-400 text-xs shrink-0 mt-0.5">{formatBRL(precoEfetivo(prod)!)}</span>
                                 )}
                               </div>
                               {!unica && (
@@ -2443,8 +2508,8 @@ export default function VendasClient({
                                       {t.tamanho} <span className="text-zinc-500 font-normal">({t.qtd})</span>
                                     </button>
                                   ))}
-                                  {prod.preco_venda != null && (
-                                    <span className="ml-auto text-emerald-400 text-xs">{formatBRL(prod.preco_venda)}</span>
+                                  {precoEfetivo(prod) != null && (
+                                    <span className="ml-auto text-emerald-400 text-xs">{formatBRL(precoEfetivo(prod)!)}</span>
                                   )}
                                 </div>
                               )}

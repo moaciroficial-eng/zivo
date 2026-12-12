@@ -69,6 +69,15 @@ export function primeiroNome(nome?: string | null, fallback = ''): string {
   return n.split(/\s+/)[0]
 }
 
+/* Cadastro de importação em massa às vezes vem TUDO MAIÚSCULO -- no template
+   fica estranho ("Oi, AMANDA!"). Normaliza pra "Amanda" antes de preencher
+   a variável. Só a primeira letra maiúscula; o resto do nome minúsculo. */
+export function capitalizarPrimeiroNome(nome?: string | null, fallback = ''): string {
+  const n = primeiroNome(nome, fallback)
+  if (!n) return n
+  return n.charAt(0).toLocaleUpperCase('pt-BR') + n.slice(1).toLocaleLowerCase('pt-BR')
+}
+
 export function normalizarTelefoneBR(raw: string): string {
   const d = String(raw ?? '').replace(/\D/g, '')
   const with55 = d.startsWith('55') ? d : `55${d}`
@@ -314,6 +323,51 @@ async function sendViaZapiVideo(number: string, videoUrl: string, caption: strin
   return { messageId: data?.messageId ?? data?.zaapId ?? data?.id ?? undefined }
 }
 
+/* ══════════════════════════════════════════════════════════════
+   ÁUDIO — nota de voz. A Meta renderiza como nota de voz (bolha com
+   onda) quando o arquivo é OGG com codec Opus; a conversão pro formato
+   certo acontece no navegador antes do upload (ver WhatsAppClient).
+   Mesmo esquema de URL pública + janela de 24h das outras mídias.
+   ══════════════════════════════════════════════════════════════ */
+export type AudioOptions = { phone: string; audioUrl: string; creds?: WhatsAppCreds; userId?: string }
+
+export async function sendWhatsAppAudio({ phone, audioUrl, creds, userId }: AudioOptions): Promise<{ messageId?: string }> {
+  const efetivas = creds ?? await credsPara(userId)
+  const provider = efetivas?.provider || PROVIDER_GLOBAL
+  const number = normalizarTelefoneBR(phone)
+  if (provider === 'meta') return sendViaMetaAudio(number, audioUrl, efetivas?.meta)
+  return sendViaZapiAudio(number, audioUrl, efetivas)
+}
+
+async function sendViaMetaAudio(number: string, audioUrl: string, meta?: MetaCreds): Promise<{ messageId?: string }> {
+  const { phoneNumberId, accessToken } = resolverMeta(meta)
+  if (!phoneNumberId || !accessToken) throw new Error('Meta WhatsApp não configurada.')
+  const res = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp', recipient_type: 'individual', to: number,
+      type: 'audio', audio: { link: audioUrl },
+    }),
+  })
+  if (!res.ok) throw new Error(`Meta áudio erro ${res.status}: ${await res.text()}`)
+  const data = await res.json().catch(() => ({}))
+  return { messageId: data?.messages?.[0]?.id ?? undefined }
+}
+
+async function sendViaZapiAudio(number: string, audioUrl: string, creds?: ZapiCreds): Promise<{ messageId?: string }> {
+  const { instance, token, clientToken } = resolverCreds(creds)
+  if (!instance || !token || !clientToken) throw new Error('Z-API não configurada.')
+  const res = await fetch(`https://api.z-api.io/instances/${instance}/token/${token}/send-audio`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Client-Token': clientToken },
+    body: JSON.stringify({ phone: number, audio: audioUrl }),
+  })
+  if (!res.ok) throw new Error(`Z-API áudio erro ${res.status}: ${await res.text()}`)
+  const data = await res.json().catch(() => ({}))
+  return { messageId: data?.messageId ?? data?.zaapId ?? data?.id ?? undefined }
+}
+
 /* ── DOCUMENTO (Meta) — PDF/arquivo por URL pública, dentro da janela ── */
 export type DocumentoOptions = { phone: string; documentUrl: string; filename?: string; caption?: string; creds?: WhatsAppCreds; userId?: string }
 export async function sendWhatsAppDocument({ phone, documentUrl, filename, caption, creds, userId }: DocumentoOptions): Promise<{ messageId?: string }> {
@@ -329,6 +383,73 @@ export async function sendWhatsAppDocument({ phone, documentUrl, filename, capti
     }),
   })
   if (!res.ok) throw new Error(`Meta documento erro ${res.status}: ${await res.text()}`)
+  const data = await res.json().catch(() => ({}))
+  return { messageId: data?.messages?.[0]?.id ?? undefined }
+}
+
+/* ══════════════════════════════════════════════════════════════
+   INTERATIVAS (Meta) — botões de resposta rápida e lista
+
+   Só funciona DENTRO da janela de 24h (mensagem livre) e só provider
+   meta -- Z-API não tem equivalente oficial, então não existe variante
+   sendViaZapi* aqui. Limites da própria API da Meta:
+   - botões: no máximo 3, título de cada um até 20 caracteres.
+   - lista: até 10 linhas (title até 24 chars, id até 200 chars).
+   A resposta do cliente (toque no botão/linha) chega no webhook como
+   um "interactive" -- normalizarMensagem (meta/route.ts) traduz pra um
+   texto comum, então o parser do fluxo de qualificação não precisa
+   saber se foi toque ou digitação. ══════════════════════════════ */
+export type BotaoInterativo = { id: string; titulo: string }
+export type ButtonsOptions = { phone: string; corpo: string; botoes: BotaoInterativo[]; creds?: WhatsAppCreds; userId?: string }
+
+export async function sendWhatsAppButtons({ phone, corpo, botoes, creds, userId }: ButtonsOptions): Promise<{ messageId?: string }> {
+  if (botoes.length === 0 || botoes.length > 3) throw new Error('Mensagem de botões precisa de 1 a 3 opções.')
+  const efetivas = creds ?? await credsPara(userId)
+  const { phoneNumberId, accessToken } = resolverMeta(efetivas?.meta)
+  if (!phoneNumberId || !accessToken) throw new Error('Meta WhatsApp não configurada.')
+  const res = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp', recipient_type: 'individual', to: normalizarTelefoneBR(phone),
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: corpo },
+        action: { buttons: botoes.map(b => ({ type: 'reply', reply: { id: b.id, title: b.titulo.slice(0, 20) } })) },
+      },
+    }),
+  })
+  if (!res.ok) throw new Error(`Meta botões erro ${res.status}: ${await res.text()}`)
+  const data = await res.json().catch(() => ({}))
+  return { messageId: data?.messages?.[0]?.id ?? undefined }
+}
+
+export type LinhaLista = { id: string; titulo: string; descricao?: string }
+export type ListaOptions = { phone: string; corpo: string; textoBotao: string; linhas: LinhaLista[]; creds?: WhatsAppCreds; userId?: string }
+
+export async function sendWhatsAppList({ phone, corpo, textoBotao, linhas, creds, userId }: ListaOptions): Promise<{ messageId?: string }> {
+  if (linhas.length === 0 || linhas.length > 10) throw new Error('Mensagem de lista precisa de 1 a 10 opções.')
+  const efetivas = creds ?? await credsPara(userId)
+  const { phoneNumberId, accessToken } = resolverMeta(efetivas?.meta)
+  if (!phoneNumberId || !accessToken) throw new Error('Meta WhatsApp não configurada.')
+  const res = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp', recipient_type: 'individual', to: normalizarTelefoneBR(phone),
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        body: { text: corpo },
+        action: {
+          button: textoBotao.slice(0, 20),
+          sections: [{ rows: linhas.map(l => ({ id: l.id, title: l.titulo.slice(0, 24), ...(l.descricao ? { description: l.descricao.slice(0, 72) } : {}) })) }],
+        },
+      },
+    }),
+  })
+  if (!res.ok) throw new Error(`Meta lista erro ${res.status}: ${await res.text()}`)
   const data = await res.json().catch(() => ({}))
   return { messageId: data?.messages?.[0]?.id ?? undefined }
 }

@@ -1,6 +1,7 @@
 import { after } from 'next/server'
 import { sendWhatsAppMessage, normalizarTelefoneBR } from '@/lib/whatsapp'
 import { varrerConversasPendentes } from '@/lib/agentes/varredura'
+import { processarQualificacao } from '@/lib/agentes/qualificacao'
 import { logErro } from '@/lib/log-erro'
 import { enviarPushParaUsuario } from '@/lib/push'
 
@@ -46,13 +47,33 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
   /* Ignora grupos, broadcasts e pings sem telefone */
   if (!phone || isGroup) return
 
-  /* Status updates (delivery/read) */
-  if (msgType === 'DeliveryCallback' || msgType === 'ReadCallback' || msgType === 'MessageStatusCallback') {
-    const msgId  = payload.messageId as string | undefined
-    const status = msgType === 'ReadCallback' ? 'lida' : 'entregue'
-    if (msgId) {
-      await supabase.from('whatsapp_mensagens').update({ status }).eq('message_id', msgId)
+  /* Status updates (delivery/read/falha) -- também espelha no disparo em
+     massa (disparo_template_envios), se o message_id for de um disparo. */
+  if (msgType === 'DeliveryCallback' || msgType === 'ReadCallback' || msgType === 'MessageStatusCallback' || msgType === 'FailedCallback') {
+    const msgId = payload.messageId as string | undefined
+    if (!msgId) return
+
+    if (msgType === 'FailedCallback') {
+      const erro = payload.erro as Record<string, unknown> | null | undefined
+      const motivo = (payload.motivo as string | undefined) ?? 'Falha no envio'
+      console.error(`[inbound] Falha no envio (wamid=${msgId}):`, JSON.stringify(erro))
+      /* Guarda o erro dentro do raw -- sem coluna nova, só mescla no que já existe
+         (update() substitui a coluna inteira, por isso lê antes de escrever). */
+      const { data: atual } = await supabase.from('whatsapp_mensagens').select('raw').eq('message_id', msgId).maybeSingle()
+      const rawAtual = (atual?.raw as Record<string, unknown> | null) ?? {}
+      await supabase.from('whatsapp_mensagens').update({ status: 'falhou', raw: { ...rawAtual, erro } }).eq('message_id', msgId)
+      await supabase.from('disparo_template_envios')
+        .update({ status: 'falhou', motivo_falha: motivo, updated_at: new Date().toISOString() })
+        .eq('message_id', msgId)
+      return
     }
+
+    const status = msgType === 'ReadCallback' ? 'lida' : 'entregue'
+    await supabase.from('whatsapp_mensagens').update({ status }).eq('message_id', msgId)
+    const statusDisparo = msgType === 'ReadCallback' ? 'lido' : 'entregue'
+    await supabase.from('disparo_template_envios')
+      .update({ status: statusDisparo, updated_at: new Date().toISOString() })
+      .eq('message_id', msgId)
     return
   }
 
@@ -257,6 +278,20 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
     )
   }
 
+  /* Opt-out: "parar"/"sair" (a palavra isolada, não uma frase que só contém
+     essas letras) marca o contato como "não receber mais" e confirma pro
+     cliente. Nenhum disparo em massa nem campanha volta a mandar pra ele --
+     a conversa normal (tirar dúvida, atendimento) continua funcionando. */
+  if (direcao === 'recebida' && tipo === 'texto' && /^(parar|sair|cancelar|stop)[.!\s]*$/i.test((conteudo ?? '').trim())) {
+    await supabase.from('whatsapp_contatos').update({ nao_receber: true }).eq('id', contato.id)
+    sendWhatsAppMessage({
+      phone,
+      message: 'Combinado! Você não vai mais receber mensagens de divulgação por aqui. Se precisar de alguma coisa, pode escrever que eu te ajudo. 🙏',
+      creds,
+    }).catch(() => null)
+    return
+  }
+
   if (direcao === 'recebida') {
 
     /* Avisa o dono no celular (push): chegou mensagem de cliente.
@@ -303,6 +338,17 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
         creds,
       }).catch(() => null)
     } else if (tipo === 'texto' && conteudo) {
+      /* Qualificação automática (3 perguntas) -- roda ANTES do atendimento
+         normal de IA. Se tratar a mensagem (disparou, avançou etapa ou
+         respondeu "ver mais opções"), a IA não responde por cima. */
+      const tratouQualificacao = await processarQualificacao(
+        supabase, cleanUserId,
+        { id: contato.id, nome: nomeContato, phone, cliente_id: clienteId, campanha_id: campanhaId },
+        { conteudo, tipo, timestamp, interactiveId: (payload.interactiveId as string | undefined) ?? null },
+        creds,
+      ).catch(e => { logErro('inbound:qualificacao', e, { contatoId: contato.id }, cleanUserId); return false })
+      if (tratouQualificacao) return
+
       if (estadoAtivo) {
         /* Tarefa ativa: chama gerente/executar diretamente para evitar cadeia fire-and-forget */
         after(fetch(`${baseUrl}/api/gerente/executar`, {
