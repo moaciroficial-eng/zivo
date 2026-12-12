@@ -1,0 +1,359 @@
+/* Portinha interna do agente (Muse) — lado servidor.
+   Escopo mínimo e fechado: buscar produto/cliente da loja do Moacir,
+   criar rascunho de venda, confirmar o rascunho e consultar status.
+   Não exclui venda, não mexe em configuração, não lê token de
+   WhatsApp e nunca enxerga outra loja: toda query filtra pelo
+   AGENTE_USER_ID explícito. A gravação da venda é transacional na
+   função confirmar_agente_venda (migration 20261212000001); sem a
+   migration aplicada, rascunho/confirmação respondem 503 honesto. */
+
+import { createClient as createAdmin } from '@supabase/supabase-js'
+import { NextRequest, NextResponse } from 'next/server'
+import { enviarOferta } from '@/lib/agentes/envio'
+import { getLoja } from '@/lib/loja'
+import { normalizarTelefoneBR, primeiroNome } from '@/lib/whatsapp'
+import { montarNfcePayload, type FiscalCfg } from '@/lib/fiscal/nfce'
+import { ambienteDaLoja, consultarNfce, emitirNfce } from '@/lib/fiscal/focus'
+import { ipDaRequisicao, rateLimit } from '@/lib/rate-limit'
+import { casaProduto, norm, normTamanho, pontuacaoProduto } from '@/lib/busca-produtos'
+import {
+  agenteAutorizado, agenteConfigurado, agenteUserId, avisosItens, resumoRascunho,
+  totalItens, validarEntradaRascunho,
+  type ItemRascunho, type RascunhoEntrada, type RascunhoNormalizado,
+} from '@/lib/agente-vendas'
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Admin = any
+
+export function adminAgente(): Admin {
+  return createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
+}
+
+export type ContextoAgente = { userId: string; admin: Admin }
+
+/* Autenticação + loja explícita + rate limit. Qualquer falha fecha. */
+export function autenticarAgente(req: NextRequest): ContextoAgente | NextResponse {
+  if (!agenteConfigurado()) {
+    return NextResponse.json(
+      { ok: false, erro: 'Acesso do agente não configurado no servidor (AGENTE_API_KEY/AGENTE_USER_ID).' },
+      { status: 503 },
+    )
+  }
+  if (!rateLimit(`agente:${ipDaRequisicao(req)}`, 120, 60_000)) {
+    return NextResponse.json({ ok: false, erro: 'Muitas chamadas seguidas. Tente de novo em instantes.' }, { status: 429 })
+  }
+  if (!agenteAutorizado(req.headers.get('authorization'))) {
+    return NextResponse.json({ ok: false, erro: 'Chave do agente inválida.' }, { status: 401 })
+  }
+  return { userId: agenteUserId()!, admin: adminAgente() }
+}
+
+export function ehResposta(v: ContextoAgente | NextResponse): v is NextResponse {
+  return v instanceof NextResponse
+}
+
+const COLUNAS_PRODUTO = 'id, nome, marca, codigo_produto, codigo_barras, cor, categoria, tamanhos, preco_venda, preco_promocional, status'
+
+type ProdutoRow = {
+  id: string; nome: string; marca: string | null; codigo_produto: string | null
+  codigo_barras: string | null; cor: string | null; categoria: string | null
+  tamanhos: { tamanho: string; qtd: number }[] | null
+  preco_venda: number | null; preco_promocional: number | null; status: string | null
+}
+
+function precoEfetivo(p: ProdutoRow): number | null {
+  return p.preco_promocional ?? p.preco_venda ?? null
+}
+
+function produtoPublico(p: ProdutoRow) {
+  return {
+    id: p.id, nome: p.nome, marca: p.marca, referencia: p.codigo_produto,
+    codigo_barras: p.codigo_barras, cor: p.cor, categoria: p.categoria,
+    preco: precoEfetivo(p), preco_cadastro: p.preco_venda,
+    tamanhos: (p.tamanhos ?? []).map(t => ({ tamanho: String(t.tamanho), quantidade: Number(t.qtd) || 0 })),
+  }
+}
+
+/* Busca produto por referência/código de barras exatos ou por nome
+   tolerante (mesma busca da biblioteca do WhatsApp). Só da loja. */
+export async function buscarProdutos(admin: Admin, userId: string, q: string) {
+  const termo = q.trim()
+  if (!termo) return []
+  const { data: exatos } = await admin.from('estoque').select(COLUNAS_PRODUTO)
+    .eq('user_id', userId).neq('status', 'vendido')
+    .or(`codigo_produto.eq.${termo.replace(/[,()]/g, '')},codigo_barras.eq.${termo.replace(/[,()]/g, '')}`)
+    .limit(10)
+  if (exatos?.length) return (exatos as ProdutoRow[]).map(produtoPublico)
+
+  const { data, error } = await admin.from('estoque').select(COLUNAS_PRODUTO)
+    .eq('user_id', userId).neq('status', 'vendido').limit(2000)
+  if (error) throw new Error(error.message)
+  return ((data ?? []) as ProdutoRow[])
+    .map(p => {
+      const buscavel = { nome: p.nome, marca: p.marca, cor: p.cor, categoria: p.categoria, tamanhosDisp: (p.tamanhos ?? []).filter(t => Number(t.qtd) > 0).map(t => String(t.tamanho)) }
+      const casaRef = !!p.codigo_produto && norm(p.codigo_produto).includes(norm(termo))
+      return { p, pontos: (casaProduto(buscavel, termo) ? 10 + pontuacaoProduto(buscavel, termo) : 0) + (casaRef ? 50 : 0) }
+    })
+    .filter(x => x.pontos > 0)
+    .sort((a, b) => b.pontos - a.pontos)
+    .slice(0, 20)
+    .map(x => produtoPublico(x.p))
+}
+
+export async function buscarClientes(admin: Admin, userId: string, q: string) {
+  const termo = q.trim()
+  if (!termo) return []
+  const digitos = termo.replace(/\D/g, '')
+  let query = admin.from('clientes').select('id, nome, telefone').eq('user_id', userId).limit(20)
+  query = digitos.length >= 8
+    ? query.ilike('telefone', `%${digitos.slice(-8)}`)
+    : query.ilike('nome', `%${termo.replace(/[%_]/g, '')}%`)
+  const { data, error } = await query
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
+
+async function resolverCliente(admin: Admin, userId: string, e: RascunhoEntrada) {
+  if (e.cliente_id) {
+    const { data } = await admin.from('clientes').select('id, nome, telefone')
+      .eq('user_id', userId).eq('id', e.cliente_id).maybeSingle()
+    if (!data) return { erro: 'Cliente não encontrado nesta loja.' }
+    return { cliente: data }
+  }
+  if (e.cliente_telefone) {
+    const achados = await buscarClientes(admin, userId, e.cliente_telefone)
+    if (achados.length === 1) return { cliente: achados[0] }
+    if (achados.length > 1) return { erro: 'Telefone casa com mais de um cliente; confirme qual é.' }
+  }
+  if (e.cliente_nome?.trim()) {
+    const achados = await buscarClientes(admin, userId, e.cliente_nome.trim())
+    const exato = achados.filter((c: { nome: string }) => norm(c.nome) === norm(e.cliente_nome!))
+    if (exato.length === 1) return { cliente: exato[0] }
+    if (achados.length === 1) return { cliente: achados[0] }
+    if (achados.length > 1) return { erro: `Nome casa com ${achados.length} clientes; confirme qual é antes de lançar.` }
+    /* Cliente novo ainda não cadastrado: rascunho guarda o nome e a
+       confirmação cadastra — nunca inventa telefone. */
+    return { cliente: { id: null, nome: e.cliente_nome.trim(), telefone: e.cliente_telefone ?? null }, novo: true }
+  }
+  return { cliente: { id: null, nome: 'Avulso', telefone: null } }
+}
+
+async function resolverItens(admin: Admin, userId: string, e: RascunhoEntrada) {
+  const itens: ItemRascunho[] = []
+  for (const entrada of e.itens) {
+    let produto: ProdutoRow | null = null
+    if (entrada.estoque_id) {
+      const { data } = await admin.from('estoque').select(COLUNAS_PRODUTO)
+        .eq('user_id', userId).eq('id', entrada.estoque_id).maybeSingle()
+      produto = data
+    } else {
+      const achados = await buscarProdutos(admin, userId, entrada.referencia ?? entrada.nome ?? '')
+      if (achados.length === 0) return { erro: `Produto não encontrado: ${entrada.referencia ?? entrada.nome}.` }
+      if (achados.length > 1 && !entrada.referencia) {
+        return { erro: `Produto ambíguo (${achados.length} parecidos): ${entrada.nome}. Confirme a referência.`, candidatos: achados.slice(0, 5) }
+      }
+      const { data } = await admin.from('estoque').select(COLUNAS_PRODUTO)
+        .eq('user_id', userId).eq('id', achados[0].id).maybeSingle()
+      produto = data
+    }
+    if (!produto) return { erro: 'Produto não encontrado nesta loja.' }
+    if (produto.status === 'vendido') return { erro: `Produto já vendido: ${produto.nome}.` }
+    const tamanho = (produto.tamanhos ?? []).find(t => normTamanho(t.tamanho) === normTamanho(entrada.tamanho ?? ''))
+    if (!tamanho) {
+      return { erro: `Tamanho ${entrada.tamanho} não existe em ${produto.nome}. Tamanhos: ${(produto.tamanhos ?? []).map(t => t.tamanho).join(', ') || 'nenhum'}.` }
+    }
+    const precoCadastro = precoEfetivo(produto)
+    const preco = entrada.preco_unitario ?? precoCadastro
+    if (!preco || preco <= 0) return { erro: `Produto sem preço: ${produto.nome}. Informe o preço vendido.` }
+    itens.push({
+      estoque_id: produto.id, nome: produto.nome, marca: produto.marca,
+      referencia: produto.codigo_produto, tamanho: String(tamanho.tamanho),
+      quantidade: entrada.quantidade ?? 1, preco_unitario: preco,
+      desconto_percentual: entrada.desconto_percentual ?? 0,
+      preco_cadastro: precoCadastro, estoque_disponivel: Number(tamanho.qtd) || 0,
+    })
+  }
+  return { itens }
+}
+
+function hojeLocal(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date())
+}
+
+const MIGRACAO_PENDENTE = 'Acesso do agente ainda não ativado no banco: aplique a migration 20261212000001_agente_vendas.sql no Supabase.'
+
+export async function criarRascunho(ctx: ContextoAgente, e: RascunhoEntrada) {
+  const erros = validarEntradaRascunho(e)
+  if (erros.length) return NextResponse.json({ ok: false, erros }, { status: 422 })
+
+  const cli = await resolverCliente(ctx.admin, ctx.userId, e)
+  if ('erro' in cli) return NextResponse.json({ ok: false, erro: cli.erro }, { status: 422 })
+  const res = await resolverItens(ctx.admin, ctx.userId, e)
+  if ('erro' in res) return NextResponse.json({ ok: false, erro: res.erro, candidatos: res.candidatos }, { status: 422 })
+
+  const avisos = avisosItens(res.itens)
+  if (cli.novo) avisos.push('Cliente ainda não cadastrado: será cadastrado na confirmação.')
+  const normalizado: RascunhoNormalizado = {
+    cliente_id: cli.cliente.id, cliente_nome: cli.cliente.nome,
+    itens: res.itens, forma_pagamento: e.forma_pagamento as RascunhoNormalizado['forma_pagamento'],
+    parcelas: e.forma_pagamento === 'crediario' ? e.parcelas! : null,
+    entrada: e.forma_pagamento === 'crediario' ? (e.entrada ?? 0) : 0,
+    primeira_parcela: e.forma_pagamento === 'crediario' ? e.primeira_parcela! : null,
+    data_venda: e.data_venda ?? hojeLocal(),
+    agradecimento_whatsapp: e.agradecimento_whatsapp ?? true,
+    nota_fiscal: e.nota_fiscal ?? false,
+    cpf_nota: e.cpf_nota?.replace(/\D/g, '') || null,
+    observacao: e.observacao?.trim() || null,
+    origem: e.origem?.trim() || 'foto-etiquetas',
+    total: totalItens(res.itens), avisos,
+  }
+  if (normalizado.forma_pagamento === 'crediario' && normalizado.entrada >= normalizado.total) {
+    return NextResponse.json({ ok: false, erro: 'Entrada do crediário maior ou igual ao total.' }, { status: 422 })
+  }
+  const resumo = resumoRascunho(normalizado)
+  const payload = { ...normalizado, cliente_telefone: cli.cliente.telefone ?? e.cliente_telefone ?? null }
+
+  const { data, error } = await ctx.admin.from('agente_venda_rascunhos').insert({
+    user_id: ctx.userId, payload, resumo, avisos,
+    chave_idempotencia: e.chave_idempotencia?.trim() || null,
+  }).select('id, status, criado_em, expira_em').single()
+  if (error) {
+    if (error.code === '23505' && e.chave_idempotencia) {
+      const { data: existente } = await ctx.admin.from('agente_venda_rascunhos')
+        .select('id, status, resumo, avisos, venda_id')
+        .eq('user_id', ctx.userId).eq('chave_idempotencia', e.chave_idempotencia.trim()).maybeSingle()
+      if (existente) return NextResponse.json({ ok: true, repetido: true, rascunho: existente })
+    }
+    const pendente = /agente_venda_rascunhos/.test(error.message) && /(does not exist|schema cache)/.test(error.message)
+    return NextResponse.json({ ok: false, erro: pendente ? MIGRACAO_PENDENTE : error.message }, { status: pendente ? 503 : 500 })
+  }
+  await auditar(ctx, 'rascunho_criado', data.id, null, { origem: normalizado.origem, total: normalizado.total })
+  return NextResponse.json({ ok: true, rascunho: { ...data, resumo, avisos, total: normalizado.total } })
+}
+
+async function auditar(ctx: ContextoAgente, acao: string, rascunhoId: string | null, vendaId: string | null, detalhe: Record<string, unknown>) {
+  await ctx.admin.from('agente_auditoria').insert({
+    user_id: ctx.userId, agente: 'claude', acao, rascunho_id: rascunhoId, venda_id: vendaId, detalhe,
+  }).then(() => {}, () => {})
+}
+
+export async function consultarRascunho(ctx: ContextoAgente, id: string) {
+  const { data, error } = await ctx.admin.from('agente_venda_rascunhos')
+    .select('id, status, resumo, avisos, venda_id, resultado, criado_em, confirmado_em, expira_em')
+    .eq('user_id', ctx.userId).eq('id', id).maybeSingle()
+  if (error) return NextResponse.json({ ok: false, erro: MIGRACAO_PENDENTE }, { status: 503 })
+  if (!data) return NextResponse.json({ ok: false, erro: 'Rascunho não encontrado nesta loja.' }, { status: 404 })
+  return NextResponse.json({ ok: true, rascunho: data })
+}
+
+/* Pós-venda depois da transação: agradecimento e nota fiscal.
+   Falha aqui NÃO desfaz a venda nem finge sucesso: o resultado fica
+   gravado no rascunho e confirmar de novo tenta só o que faltou. */
+async function posVenda(ctx: ContextoAgente, rascunhoId: string, vendaId: string, payload: RascunhoNormalizado & { cliente_telefone?: string | null }, resultado: Record<string, unknown>) {
+  const saida = { ...resultado }
+  if (payload.agradecimento_whatsapp && saida.agradecimento !== 'enviado') {
+    saida.agradecimento = await enviarAgradecimento(ctx, payload).catch(err => `falhou: ${err instanceof Error ? err.message : 'erro'}`)
+  } else if (!payload.agradecimento_whatsapp) saida.agradecimento = 'desligado'
+  if (payload.nota_fiscal && saida.nota_fiscal !== 'autorizado') {
+    saida.nota_fiscal = await emitirNota(ctx, vendaId).catch(err => `falhou: ${err instanceof Error ? err.message : 'erro'}`)
+  } else if (!payload.nota_fiscal) saida.nota_fiscal = 'desligada'
+  await ctx.admin.from('agente_venda_rascunhos').update({ resultado: saida })
+    .eq('user_id', ctx.userId).eq('id', rascunhoId)
+  return saida
+}
+
+async function enviarAgradecimento(ctx: ContextoAgente, payload: RascunhoNormalizado & { cliente_telefone?: string | null }): Promise<string> {
+  if (!payload.cliente_id && !payload.cliente_telefone) return 'sem cliente/telefone'
+  let contato: { id: string; phone: string; nome: string | null } | null = null
+  if (payload.cliente_id) {
+    const { data } = await ctx.admin.from('whatsapp_contatos').select('id, phone, nome')
+      .eq('user_id', ctx.userId).eq('cliente_id', payload.cliente_id).maybeSingle()
+    contato = data
+  }
+  if (!contato && payload.cliente_telefone) {
+    const phone = normalizarTelefoneBR(payload.cliente_telefone)
+    const { data } = await ctx.admin.from('whatsapp_contatos').select('id, phone, nome')
+      .eq('user_id', ctx.userId).eq('phone', phone).maybeSingle()
+    contato = data ?? (await ctx.admin.from('whatsapp_contatos').insert({
+      user_id: ctx.userId, phone, nome: payload.cliente_nome, cliente_id: payload.cliente_id,
+    }).select('id, phone, nome').single()).data
+  }
+  if (!contato?.phone) return 'sem telefone'
+  const loja = await getLoja(ctx.admin, ctx.userId).catch(() => null)
+  const nomeLoja = loja?.nomeLoja || 'a loja'
+  const nomeCliente = primeiroNome(contato.nome ?? payload.cliente_nome)
+  const r = await enviarOferta(ctx.admin, {
+    userId: ctx.userId, contatoId: contato.id, phone: contato.phone,
+    texto: `Obrigado pela sua compra${nomeCliente ? `, ${nomeCliente}` : ''}! 🙏\nFoi um prazer te atender.\n\n${nomeLoja}`,
+    templateName: 'agradecimento_compra', templateVars: [nomeCliente, nomeLoja], creds: loja?.creds,
+  })
+  return r.ok ? 'enviado' : `falhou: ${r.erro ?? 'envio'}`
+}
+
+async function emitirNota(ctx: ContextoAgente, vendaId: string): Promise<string> {
+  const [{ data: venda }, { data: cfg }] = await Promise.all([
+    ctx.admin.from('vendas').select('id, cliente_nome, forma_pagamento, produtos, valor, cpf_nota')
+      .eq('id', vendaId).eq('user_id', ctx.userId).maybeSingle(),
+    ctx.admin.from('loja_config')
+      .select('fiscal_ativo, fiscal_ambiente, fiscal_cnpj, fiscal_razao_social, fiscal_ie, fiscal_regime, fiscal_csc, fiscal_csc_id, fiscal_cep, fiscal_logradouro, fiscal_numero, fiscal_bairro, fiscal_municipio, fiscal_uf, fiscal_cod_municipio')
+      .eq('user_id', ctx.userId).maybeSingle(),
+  ])
+  if (!venda) return 'falhou: venda não encontrada'
+  if (!cfg?.fiscal_ativo) return 'falhou: emissão fiscal desligada nas configurações'
+  const prods = Array.isArray(venda.produtos) ? venda.produtos as { estoque_id?: string }[] : []
+  const ids = [...new Set(prods.map(p => p.estoque_id).filter(Boolean))] as string[]
+  const estoqueById = new Map<string, { id: string; ncm?: string | null; cfop?: string | null; categoria?: string | null }>()
+  if (ids.length) {
+    const { data: itens } = await ctx.admin.from('estoque').select('id, ncm, cfop, categoria')
+      .eq('user_id', ctx.userId).in('id', ids)
+    for (const it of (itens ?? [])) estoqueById.set(it.id, it)
+  }
+  const amb = ambienteDaLoja(cfg.fiscal_ambiente)
+  const ref = `venda-${vendaId}`
+  const payload = montarNfcePayload({ ...venda, cliente_cpf: venda.cpf_nota ?? null }, cfg as FiscalCfg, estoqueById)
+  let r = await emitirNfce(ref, payload, amb)
+  let d = r.data as { status?: string; numero?: string; chave_nfe?: string; caminho_danfe?: string; caminho_xml_nota_fiscal?: string; mensagem_sefaz?: string; erros?: unknown }
+  if (r.ok && (!d?.status || d.status === 'processando_autorizacao')) {
+    await new Promise(res => setTimeout(res, 2500))
+    const c = await consultarNfce(ref, amb)
+    if (c.data) { r = c; d = c.data as typeof d }
+  }
+  const status = d?.status === 'autorizado' ? 'autorizado'
+    : (d?.status && d.status !== 'processando_autorizacao') ? 'erro' : 'processando'
+  const base = amb === 'producao' ? 'https://api.focusnfe.com.br' : 'https://homologacao.focusnfe.com.br'
+  await ctx.admin.from('notas_fiscais').upsert({
+    user_id: ctx.userId, venda_id: vendaId, ref, ambiente: amb, status,
+    numero: d?.numero ?? null, chave: d?.chave_nfe ?? null,
+    url_danfe: d?.caminho_danfe ? `${base}${d.caminho_danfe}` : null,
+    url_xml: d?.caminho_xml_nota_fiscal ? `${base}${d.caminho_xml_nota_fiscal}` : null,
+    mensagem: d?.mensagem_sefaz ?? (d?.erros ? JSON.stringify(d.erros).slice(0, 500) : null),
+    raw: d ?? null, atualizado_em: new Date().toISOString(),
+  }, { onConflict: 'user_id,ref' })
+  return status === 'autorizado' ? 'autorizado' : `falhou: ${d?.mensagem_sefaz ?? status}`
+}
+
+export async function confirmarRascunho(ctx: ContextoAgente, id: string) {
+  const { data: rascunho, error: erroLeitura } = await ctx.admin.from('agente_venda_rascunhos')
+    .select('id, status, payload, resumo, venda_id, resultado')
+    .eq('user_id', ctx.userId).eq('id', id).maybeSingle()
+  if (erroLeitura) return NextResponse.json({ ok: false, erro: MIGRACAO_PENDENTE }, { status: 503 })
+  if (!rascunho) return NextResponse.json({ ok: false, erro: 'Rascunho não encontrado nesta loja.' }, { status: 404 })
+
+  const { data, error } = await ctx.admin.rpc('confirmar_agente_venda', {
+    p_user_id: ctx.userId, p_rascunho_id: id,
+  })
+  if (error) {
+    const pendente = /confirmar_agente_venda/.test(error.message)
+    return NextResponse.json(
+      { ok: false, erro: pendente ? MIGRACAO_PENDENTE : error.message },
+      { status: pendente ? 503 : 422 },
+    )
+  }
+  const vendaId = (data as { venda_id: string }).venda_id
+  const repetido = !!(data as { repetido?: boolean }).repetido
+  const resultado = await posVenda(ctx, id, vendaId, rascunho.payload, rascunho.resultado ?? {})
+  await auditar(ctx, repetido ? 'confirmacao_repetida' : 'venda_confirmada', id, vendaId, { resultado })
+  return NextResponse.json({
+    ok: true, repetido, venda_id: vendaId, resumo: rascunho.resumo, resultado,
+  })
+}
