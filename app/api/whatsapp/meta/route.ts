@@ -10,10 +10,10 @@ const META_API_VERSION = process.env.META_API_VERSION || 'v21.0'
 
 /* Confere a assinatura HMAC-SHA256 que a Meta manda em X-Hub-Signature-256.
    Sem isso qualquer um que descobrir a URL poderia forjar mensagens (spam +
-   gasto de IA). Só valida quando META_APP_SECRET está configurado. */
+   gasto de IA). Sem META_APP_SECRET configurado, rejeita tudo. */
 function assinaturaMetaValida(rawBody: string, header: string | null): boolean {
   const appSecret = process.env.META_APP_SECRET
-  if (!appSecret) return true // sem segredo configurado: não bloqueia (retrocompat)
+  if (!appSecret) return false // fail-closed: sem META_APP_SECRET, webhook não aceita nada (configurar na Vercel)
   if (!header) return false
   const esperado = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody, 'utf8').digest('hex')
   if (header.length !== esperado.length) return false
@@ -134,6 +134,31 @@ function normalizarMensagem(m: MetaMessage, nomeContato: string | null): Record<
       base.reaction = { emoji: r?.emoji ?? '', messageId: r?.message_id ?? null }
       break
     }
+    case 'button': {
+      /* Toque num botão de QUICK REPLY de TEMPLATE (disparo/campanha) --
+         diferente do 'interactive' acima (botão/lista que A GENTE manda na
+         conversa). A Meta só manda o texto do botão + um payload livre
+         (definido na hora de criar o template), sem id pra casar contra
+         opções -- guardamos os dois crus em base.button pro histórico e pra
+         UI mostrar "👆 Tocou em: <texto>". */
+      const b = m.button as Record<string, unknown> | undefined
+      const texto = (b?.text as string | undefined) ?? ''
+      base.text = { message: texto }
+      base.button = { text: texto || null, payload: (b?.payload as string | undefined) ?? null }
+      break
+    }
+    case 'interactive': {
+      /* Toque em botão ou linha de lista (ex.: fluxo de qualificação).
+         Trata como texto comum (message = título) -- assim o mesmo parser
+         que entende resposta digitada entende o toque, sem duplicar lógica.
+         interactiveId fica à parte (vai pro raw) pra casar com precisão
+         contra as opções que A GENTE mandou, sem depender do título. */
+      const it = m.interactive as Record<string, unknown> | undefined
+      const reply = (it?.button_reply ?? it?.list_reply) as Record<string, unknown> | undefined
+      base.text = { message: (reply?.title as string | undefined) ?? '' }
+      base.interactiveId = (reply?.id as string | undefined) ?? null
+      break
+    }
     default:
       /* tipo não suportado — deixa o pipeline ignorar (sem conteúdo) */
       break
@@ -149,6 +174,32 @@ function normalizarMensagem(m: MetaMessage, nomeContato: string | null): Record<
 
 function normalizarStatus(s: Record<string, unknown>): Record<string, unknown> | null {
   const status = s.status as string
+
+  /* "failed" -- a Meta aceitou o envio (messages[0].id) mas depois não
+     conseguiu entregar (ex.: não baixou a mídia pela URL, formato inválido).
+     Antes isso era DESCARTADO aqui (tipo=null) -- a mensagem ficava pra
+     sempre com "✓ enviado" e a gente nunca via o motivo real do erro.
+     `erro` (objeto rico) alimenta o raw da mensagem no chat; `motivo`
+     (string curta) alimenta disparo_template_envios.motivo_falha. */
+  if (status === 'failed') {
+    const erro = (s.errors as Record<string, unknown>[] | undefined)?.[0]
+    return {
+      type: 'FailedCallback',
+      phone: String(s.recipient_id ?? ''),
+      messageId: s.id as string,
+      fromMe: true,
+      isGroup: false,
+      erro: erro ? {
+        code: erro.code ?? null,
+        title: erro.title ?? null,
+        message: erro.message ?? null,
+        details: (erro.error_data as Record<string, unknown> | undefined)?.details ?? null,
+        fbtrace_id: erro.fbtrace_id ?? null,
+      } : null,
+      motivo: (erro?.title as string | undefined) || (erro?.message as string | undefined) || 'Falha no envio',
+    }
+  }
+
   const tipo = status === 'read' ? 'ReadCallback'
     : (status === 'delivered' || status === 'sent') ? 'DeliveryCallback'
     : null

@@ -7,10 +7,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test tests/seguranca.test.mts"
+    "test": "node --test tests/seguranca.test.mts tests/busca-produtos.test.mts tests/avatar-funil.test.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.100.1",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
     "@supabase/ssr": "^0.10.3",
     "@supabase/supabase-js": "^2.106.2",
     "jszip": "^3.10.2",
