@@ -80,11 +80,11 @@ export default function SugestoesWidget({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ produtos }),
       })
-      const data = await res.json().catch(() => null)
+      const data = await res.json().catch(() => null) as (Sugestao[] & { erro?: string }) | null
       if (!res.ok) throw new Error(data?.erro || `HTTP ${res.status}`)
       // filtra as já ignoradas
       const ignoradasAtual = loadIgnoradas()
-      setSugestoes(data.filter(s => !ignoradasAtual.has(s.id)))
+      setSugestoes((data ?? []).filter(s => !ignoradasAtual.has(s.id)))
       setIgnoradas(ignoradasAtual)
     } catch (e) {
       /* Antes era falha silenciosa e a tela dizia "nenhum problema
