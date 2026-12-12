@@ -2,8 +2,9 @@
    Escopo mínimo e fechado: buscar produto/cliente da loja do Moacir,
    criar rascunho de venda, confirmar o rascunho e consultar status.
    Não exclui venda, não mexe em configuração, não lê token de
-   WhatsApp e nunca enxerga outra loja: toda query filtra pelo
-   AGENTE_USER_ID explícito. A gravação da venda é transacional na
+   WhatsApp e nunca enxerga outra loja: toda query filtra pela loja
+   do agente (AGENTE_USER_ID ou, sem ele, o WHATSAPP_USER_ID já
+   configurado — precedência em lib/agente-vendas.ts). A gravação da venda é transacional na
    função confirmar_agente_venda (migration 20261212000001); sem a
    migration aplicada, rascunho/confirmação respondem 503 honesto. */
 
@@ -35,7 +36,7 @@ export type ContextoAgente = { userId: string; admin: Admin }
 export function autenticarAgente(req: NextRequest): ContextoAgente | NextResponse {
   if (!agenteConfigurado()) {
     return NextResponse.json(
-      { ok: false, erro: 'Acesso do agente não configurado no servidor (AGENTE_API_KEY/AGENTE_USER_ID).' },
+      { ok: false, erro: 'Acesso do agente não configurado no servidor (chave ou loja do agente).' },
       { status: 503 },
     )
   }

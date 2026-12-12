@@ -78,10 +78,19 @@ export function agenteAutorizado(
   return autorizadoPorSegredo(authorization, env.AGENTE_API_KEY)
 }
 
-/* A loja do agente é explícita: AGENTE_USER_ID. Sem ele, bloqueia.
-   Não existe fallback para "loja original" aqui. */
+/* Loja do agente, nesta precedência:
+   1. AGENTE_USER_ID, quando definido (configuração explícita do agente);
+   2. WHATSAPP_USER_ID, o identificador da loja original já configurado
+      no ambiente — reaproveitado para o dono não precisar copiar o ID
+      de uma variável sensível para outra.
+   Não é chute nem busca por outra loja: só esses dois identificadores
+   já configurados no servidor, sempre validados como UUID. Sem nenhum
+   dos dois (ou com valor inválido), bloqueia (fail-closed). Se
+   AGENTE_USER_ID estiver definido mas inválido, NÃO cai para o
+   WHATSAPP_USER_ID: configuração explícita errada fecha a portinha. */
 export function agenteUserId(env: Record<string, string | undefined> = process.env): string | null {
-  const v = (env.AGENTE_USER_ID ?? '').replace(/^﻿/, '').trim()
+  const bruto = env.AGENTE_USER_ID ?? env.WHATSAPP_USER_ID ?? ''
+  const v = bruto.replace(/^﻿/, '').trim()
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v) ? v : null
 }
 
