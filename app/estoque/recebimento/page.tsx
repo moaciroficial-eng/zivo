@@ -2,6 +2,11 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import RecebimentoClient from './RecebimentoClient'
 
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = { title: 'Recebimento — Terny' }
+
+
 export default async function RecebimentoPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()

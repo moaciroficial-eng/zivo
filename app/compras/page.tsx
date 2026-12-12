@@ -3,6 +3,11 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import ComprasClient from './ComprasClient'
 
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = { title: 'Compras — Terny' }
+
+
 export default async function ComprasPage() {
   const cookieStore = await cookies()
   const supabase = createServerClient(

@@ -2,6 +2,11 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import CondicionalClient from './CondicionalClient'
 
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = { title: 'Condicional — Terny' }
+
+
 export default async function CondicionalPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()

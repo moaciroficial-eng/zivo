@@ -4,6 +4,7 @@ import { useActionState, useState } from 'react'
 import Link from 'next/link'
 import { login, resetPassword } from '@/app/actions/auth'
 import { Wordmark } from '@/app/components/Wordmark'
+import { LogoMark } from '@/app/components/LogoMark'
 
 export default function LoginPage() {
   const [state, action, pending] = useActionState(login, undefined)
@@ -16,11 +17,8 @@ export default function LoginPage() {
 
         {/* Logo */}
         <div className="flex flex-col items-center mb-10">
-          <Link href="/" className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#C79A54] to-[#A67C3D] flex items-center justify-center shadow-lg shadow-[#C79A54]/30 mb-4">
-            <svg width="26" height="26" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M7 21 L13.5 14.5 L17.5 18 L24 10.5" stroke="white" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M24 10.5 L18.6 10.5 M24 10.5 L24 15.9" stroke="white" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+          <Link href="/" aria-label="Terny — página inicial" className="mb-4">
+            <LogoMark size={48} />
           </Link>
           <h1 className="text-white"><Wordmark className="text-2xl" /></h1>
           <p className="text-sm text-zinc-400 mt-1">

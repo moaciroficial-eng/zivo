@@ -3,6 +3,11 @@ import { createClient } from '@/lib/supabase/server'
 import { getModo } from '@/lib/modo'
 import EstoqueFormPage from '../../_components/EstoqueFormPage'
 
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = { title: 'Editar produto — Terny' }
+
+
 type SP = Promise<Record<string, string | undefined>>
 
 export default async function EditarEstoquePage({
