@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 /* Importação de clientes por "cola aí": o dono cola a lista dele (de qualquer
    jeito — Excel, caderno digitado, contatos) e a IA extrai os campos. Depois
@@ -50,6 +51,7 @@ export async function POST(request: NextRequest) {
     const clientes = (Array.isArray(parsed.clientes) ? parsed.clientes : []).filter((c: any) => c?.nome?.trim())
     return NextResponse.json({ ok: true, clientes })
   } catch (e) {
-    return NextResponse.json({ ok: false, erro: e instanceof Error ? e.message : 'Erro ao processar.' }, { status: 500 })
+    console.error('[importar] IA falhou:', e)
+    return NextResponse.json({ ok: false, erro: mensagemErroIA(e) }, { status: 502 })
   }
 }

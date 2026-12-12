@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
@@ -40,12 +41,18 @@ export async function POST(request: NextRequest) {
     { role: 'user' as const, content: mensagem },
   ]
 
-  const res = await anthropic.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 600,
-    system: SYSTEM_APRENDIZADO,
-    messages,
-  })
+  let res
+  try {
+    res = await anthropic.messages.create({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 600,
+      system: SYSTEM_APRENDIZADO,
+      messages,
+    })
+  } catch (e) {
+    console.error('[aprendizado] IA falhou:', e)
+    return NextResponse.json({ ok: false, resposta: mensagemErroIA(e), erro: mensagemErroIA(e) }, { status: 502 })
+  }
 
   const resposta = (res.content[0] as { text: string }).text.trim()
 
@@ -72,7 +79,9 @@ export async function PUT(request: NextRequest) {
       `[${h.papel === 'dono' ? 'DONO' : 'ZIVO'}] ${h.conteudo}`)
     .join('\n')
 
-  const res = await anthropic.messages.create({
+  let res
+  try {
+    res = await anthropic.messages.create({
     model: 'claude-sonnet-4-6',
     max_tokens: 1500,
     messages: [{
@@ -96,7 +105,11 @@ Retorne um JSON com array de insights:
 
 Extraia APENAS insights realmente úteis e acionáveis. Qualidade > quantidade. Máx 8 insights.`,
     }],
-  })
+    })
+  } catch (e) {
+    console.error('[aprendizado] IA falhou ao salvar:', e)
+    return NextResponse.json({ ok: false, error: mensagemErroIA(e), erro: mensagemErroIA(e) }, { status: 502 })
+  }
 
   const raw = (res.content[0] as { text: string }).text.trim()
   const match = raw.match(/\{[\s\S]*\}/)

@@ -260,7 +260,7 @@ export default function CampanhasClient({ campanhas: campanhasInit, datas = [] }
         body: JSON.stringify({ mensagem: conteudo, historico: msgs, foto: fotoVision ?? null, genero_produto: generoCampanha, tem_foto: !!(fotoVision || fotoUrl) }),
       })
       const data = await res.json()
-      if (!data.ok) { setErro('A consultora tropeçou. Tenta de novo.'); return }
+      if (!data.ok) { setErro(data.erro || 'A consultora tropeçou. Tenta de novo.'); return }
       setMsgs(prev => [...prev, { papel: 'consultora', conteudo: data.resposta, opcoes: data.opcoes ?? [], espera: data.espera ?? 'texto' }])
       if (data.proposta) {
         setProposta(data.proposta); setPlano(null)

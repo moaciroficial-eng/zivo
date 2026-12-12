@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 import { createServerClient } from '@supabase/ssr'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import type { NextRequest } from 'next/server'
@@ -177,6 +178,7 @@ ${(waMensagens ?? []).reverse().map(m => {
   const stream = new ReadableStream({
     async start(controller) {
       const encoder = new TextEncoder()
+      try {
       const systemCached = [{ type: 'text' as const, text: system, cache_control: { type: 'ephemeral' as const } }]
 
       const response1 = await anthropic.messages.create({
@@ -229,6 +231,12 @@ ${(waMensagens ?? []).reverse().map(m => {
         }
       }
 
+      } catch (e) {
+        /* IA fora do ar: a bolha do assistente explica em português em
+           vez de ficar vazia/muda (era o que acontecia sem crédito). */
+        console.error('[chat] IA falhou:', e)
+        controller.enqueue(encoder.encode(mensagemErroIA(e)))
+      }
       controller.close()
     },
   })

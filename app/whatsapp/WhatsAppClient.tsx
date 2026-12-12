@@ -1725,6 +1725,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
       if (d?.ok && d.sugestao) {
         setInput(d.sugestao)
         inputRef.current?.focus()
+        if (d.aviso) { setSendError(d.aviso); setTimeout(() => setSendError(null), 8000) }
       } else {
         setSendError(d?.erro || 'Não consegui sugerir uma resposta agora.')
         setTimeout(() => setSendError(null), 6000)

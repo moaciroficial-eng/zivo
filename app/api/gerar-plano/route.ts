@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import Anthropic from '@anthropic-ai/sdk'
 import { gerarOportunidades } from '@/lib/inteligencia/oportunidades'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 const anthropic = new Anthropic()
 
@@ -359,7 +360,7 @@ Responda APENAS com JSON válido (sem markdown, sem explicações):
     responseText = msg.content[0].type === 'text' ? msg.content[0].text : ''
   } catch (err) {
     console.error('Anthropic error:', err)
-    return NextResponse.json({ error: 'Erro ao chamar IA' }, { status: 502 })
+    return NextResponse.json({ error: mensagemErroIA(err) }, { status: 502 })
   }
 
   const jsonMatch = responseText.match(/\{[\s\S]*\}/)

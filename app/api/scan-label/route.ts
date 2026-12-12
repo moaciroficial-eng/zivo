@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 import { createServerClient } from '@supabase/ssr'
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
@@ -79,7 +80,7 @@ Regras para "codigo_produto" (código de referência / SKU):
     aiText = response.content[0].type === 'text' ? response.content[0].text.trim() : ''
   } catch (err) {
     console.error('Anthropic scan-label error:', err)
-    return NextResponse.json({ error: 'Erro ao processar a imagem. Tente novamente.' }, { status: 500 })
+    return NextResponse.json({ error: mensagemErroIA(err) }, { status: 502 })
   }
 
   const jsonMatch = aiText.match(/\{[\s\S]*\}/)

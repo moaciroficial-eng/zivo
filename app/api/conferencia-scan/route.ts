@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 import { createServerClient } from '@supabase/ssr'
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
@@ -159,7 +160,8 @@ Regras de comparação — siga NESTA ORDEM:
 
     return NextResponse.json(result)
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Erro desconhecido'
-    return NextResponse.json({ error: `Erro ao analisar etiqueta: ${msg}` }, { status: 500 })
+    console.error('[conferencia-scan] IA falhou:', err)
+    const msg = mensagemErroIA(err)
+    return NextResponse.json({ error: msg }, { status: 502 })
   }
 }

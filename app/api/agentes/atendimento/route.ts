@@ -5,6 +5,7 @@ import { sendWhatsAppMessage, sendWhatsAppImage, humanoAtivoNaConversa, primeiro
 import { carregarConhecimento } from '@/lib/conhecimento'
 import { executarTurnoTarefa } from '@/lib/agentes/tarefa-executor'
 import { logErro } from '@/lib/log-erro'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 /* Modo tarefa pode esperar trava + debounce (~30s no pior caso) */
 export const maxDuration = 60
@@ -87,13 +88,35 @@ async function registrarEscalacao(admin: any, userId: string, contatoId: string,
       await admin.from('atendimento_escalacoes').update({
         pergunta, agente_msg: agenteMsg ?? null, updated_at: new Date().toISOString(),
       }).eq('id', existente.id)
-    } else {
-      await admin.from('atendimento_escalacoes').insert({
-        user_id: userId, contato_id: contatoId, pergunta,
-        status: 'pendente', agente_msg: agenteMsg ?? null, updated_at: new Date().toISOString(),
-      })
+      return false
     }
-  } catch { /* silencioso */ }
+    await admin.from('atendimento_escalacoes').insert({
+      user_id: userId, contato_id: contatoId, pergunta,
+      status: 'pendente', agente_msg: agenteMsg ?? null, updated_at: new Date().toISOString(),
+    })
+    return true
+  } catch { return false /* silencioso */ }
+}
+
+
+/* IA fora do ar (sem crédito etc.): o cliente NÃO pode ficar no vácuo e o
+   dono precisa saber. Não inventamos resposta pro cliente — joga na fila
+   "para responder" (dedupe: 1 pendência por contato) e avisa o dono no
+   WhatsApp só quando a pendência é NOVA, pra não spammar a cada mensagem
+   enquanto o crédito não volta. */
+async function escalarIaIndisponivel(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any, userId: string, contatoId: string, nomeCliente: string,
+  mensagem: string, ownerPhone: string, e: unknown,
+) {
+  await logErro('agentes/atendimento:ia-indisponivel', e, { contatoId }, userId)
+  const pergunta = `IA indisponível — ${nomeCliente} escreveu: "${mensagem}"`
+  const criou = await registrarEscalacao(admin, userId, contatoId, pergunta, null)
+  if (criou && ownerPhone) {
+    notificarDono(admin, userId, ownerPhone,
+      `🔔 *${nomeCliente}* está esperando resposta e a IA está indisponível no momento.\n\n"${mensagem}"\n\nResponda o cliente pelo Terny (aba WhatsApp).`).catch(() => null)
+  }
+  return NextResponse.json({ ok: true, escalado: true, ia_indisponivel: true, erro: mensagemErroIA(e) })
 }
 
 export async function POST(request: NextRequest) {
@@ -105,7 +128,7 @@ export async function POST(request: NextRequest) {
     await logErro('agentes/atendimento', err)
     return NextResponse.json({
       ok: false,
-      erro: err instanceof Error ? err.message : String(err),
+      erro: mensagemErroIA(err),
     }, { status: 200 })
   }
 }
@@ -340,13 +363,18 @@ JSON APENAS:
       if (data?.message_id) marcarComoLida({ messageId: data.message_id, userId, digitando: true }).catch(() => {})
     })
 
-  const res = await anthropic.messages.create({
+  let res
+  try {
+    res = await anthropic.messages.create({
     model: 'claude-haiku-4-5-20251001',
     max_tokens: 400,
     /* Cache do contexto (regras + estoque) — leitura repetida custa ~10% */
     system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content: `CLIENTE: ${nomeCliente}\nMENSAGEM: "${mensagem}"` }],
-  })
+    })
+  } catch (e) {
+    return await escalarIaIndisponivel(admin, userId, contatoId, nomeCliente, mensagem, ownerPhone, e)
+  }
 
   const text = (res.content[0] as { text: string }).text.trim()
   const jsonMatch = text.match(/\{[\s\S]*\}/)
@@ -355,6 +383,7 @@ JSON APENAS:
 
   let respostaFinal: string | null = null
 
+  try {
   if (acao.buscar_estoque) {
     /* Se cliente tem marca favorita e não especificou marca, busca também pela favorita */
     const marcaBusca = acao.marca || (insights?.marca_principal as string | null) || ''
@@ -418,6 +447,12 @@ ${historico || 'Início da conversa'}`,
       await registrarEscalacao(admin, userId, contatoId, acao.motivo_escalar ?? mensagem, msgOwner)
     }
     return NextResponse.json({ ok: true, escalado: true })
+  }
+
+  } catch (e) {
+    /* 2ª/3ª chamada (passagem de bastão / sem estoque) também pode cair
+       sem crédito — mesmo destino: fila do dono, nunca silêncio. */
+    return await escalarIaIndisponivel(admin, userId, contatoId, nomeCliente, mensagem, ownerPhone, e)
   }
 
   if (respostaFinal) {

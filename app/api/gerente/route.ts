@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse, after } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 import { diagnosticoEstoque, buscarProduto } from '@/lib/agentes/estoquista'
 import { situacaoFinanceira } from '@/lib/agentes/financeiro'
 import { diagnosticoCompleto, clientesPorMarca } from '@/lib/agentes/analitico'
@@ -347,6 +348,7 @@ REGRAS:
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let res: any
   let guard = 0
+  try {
   while (true) {
     res = await anthropic.messages.create({
       model: 'claude-sonnet-4-6',
@@ -368,6 +370,11 @@ REGRAS:
       }
     }
     convo.push({ role: 'user', content: toolResults })
+  }
+  } catch (e) {
+    /* Sem isto: 500 sem JSON e a bolha do Gerente ficava vazia/muda. */
+    console.error('[gerente] IA falhou:', e)
+    return NextResponse.json({ ok: false, resposta: mensagemErroIA(e), erro: mensagemErroIA(e), tarefa: null, operacao: null }, { status: 502 })
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

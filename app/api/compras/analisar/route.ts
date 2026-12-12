@@ -2,6 +2,7 @@ import { createServerClient } from '@supabase/ssr'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 const anthropic = new Anthropic()
 
@@ -344,7 +345,7 @@ Responda APENAS JSON válido:
     responseText = msg.content[0].type === 'text' ? msg.content[0].text : ''
   } catch (err) {
     console.error('Anthropic error:', err)
-    return NextResponse.json({ error: 'Erro ao chamar IA' }, { status: 502 })
+    return NextResponse.json({ error: mensagemErroIA(err) }, { status: 502 })
   }
 
   const jsonMatch = responseText.match(/\{[\s\S]*\}/)

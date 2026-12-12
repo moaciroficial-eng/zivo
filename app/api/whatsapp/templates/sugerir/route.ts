@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { createClient } from '@/lib/supabase/server'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 const anthropic = new Anthropic({ maxRetries: 1 })
 
@@ -30,6 +31,7 @@ export async function POST(request: NextRequest) {
     const sugestao = JSON.parse(json)
     return NextResponse.json({ ok: true, sugestao })
   } catch (e) {
-    return NextResponse.json({ ok: false, erro: e instanceof Error ? e.message : 'Falha ao gerar sugestão.' }, { status: 502 })
+    console.error('[templates/sugerir] IA falhou:', e)
+    return NextResponse.json({ ok: false, erro: `${mensagemErroIA(e)} Você pode escrever o template na mão aqui na tela.` }, { status: 502 })
   }
 }
