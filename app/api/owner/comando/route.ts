@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 import { sendWhatsAppMessage, normalizarTelefoneBR } from '@/lib/whatsapp'
 import { gerarRelatorio, diagnosticoCompleto } from '@/lib/agentes/analitico'
 import { situacaoFinanceira, definirMeta } from '@/lib/agentes/financeiro'
@@ -68,7 +69,9 @@ export async function POST(request: NextRequest) {
   const conhecimento = await carregarConhecimento(admin, userId)
 
   /* Terny como assistente inteligente do dono — decide o que fazer */
-  const decisao = await anthropic.messages.create({
+  let decisao
+  try {
+    decisao = await anthropic.messages.create({
     model: 'claude-haiku-4-5-20251001',
     max_tokens: 300,
     messages: [{
@@ -107,7 +110,14 @@ Exemplos:
 - "ativa o atendimento" → acao: ativar
 - "aprende algo" ou "salva isso" → acao: conversa (já tratado antes)`,
     }],
-  })
+    })
+  } catch (e) {
+    /* Dono mandou comando e ficou sem resposta nenhuma — avisa no
+       próprio WhatsApp, em português, em vez de silêncio. */
+    console.error('[owner/comando] IA falhou:', e)
+    await sendWhatsAppMessage({ phone: ownerPhone, message: mensagemErroIA(e), userId }).catch(() => null)
+    return NextResponse.json({ ok: false, erro: mensagemErroIA(e), ia_indisponivel: true }, { status: 502 })
+  }
 
   const text = (decisao.content[0] as { text: string }).text.trim()
   const jsonMatch = text.match(/\{[\s\S]*\}/)

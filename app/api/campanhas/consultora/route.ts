@@ -5,6 +5,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { casarClientesPorTamanho, resolverPublico } from '@/lib/inteligencia/campanhas'
 import { proximasDatas } from '@/lib/datas-comemorativas'
 import { resumoAprendizado } from '@/lib/inteligencia/aprendizado'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 /* ══════════════════════════════════════════════════════════════
    CONSULTORA DE CAMPANHAS — especialista em ofertas que ENTREVISTA
@@ -252,6 +253,7 @@ LEMBRETES (cadência de WhatsApp): monte 2 a 3 lembretes que o Terny vai dispara
   /* Loop de tool-use */
   let res: any
   let guard = 0
+  try {
   while (true) {
     res = await anthropic.messages.create({
       model: 'claude-sonnet-4-6',
@@ -270,6 +272,12 @@ LEMBRETES (cadência de WhatsApp): monte 2 a 3 lembretes que o Terny vai dispara
       }
     }
     messages.push({ role: 'user', content: toolResults })
+  }
+  } catch (e) {
+    /* Sem isto, IA sem crédito virava 500 sem JSON e a tela só dizia
+       "erro de conexão". Agora a consultora explica e a conversa fica. */
+    console.error('[consultora] IA falhou:', e)
+    return NextResponse.json({ ok: false, erro: mensagemErroIA(e) }, { status: 502 })
   }
 
   const text = (res.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n')).trim()

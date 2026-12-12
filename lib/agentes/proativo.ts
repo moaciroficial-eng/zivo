@@ -223,8 +223,12 @@ export async function rodarProativo(
     return { rodou: true, alertas: 0 }
   }
 
-  /* Monta a mensagem final com IA pra soar natural */
+  /* Monta a mensagem final com IA pra soar natural. Sem IA (sem
+     crédito), manda o resumo bruto mesmo — os alertas são calculados
+     em código e não podem ficar presos esperando a IA voltar. */
   const resumoBruto = partes.join('\n\n')
+  let msgFinal = `🤖 *Terny — Bom dia, ${nomeLoja}!*\n\n${resumoBruto}`
+  try {
   const res = await anthropic.messages.create({
     model: 'claude-haiku-4-5-20251001',
     max_tokens: 800,
@@ -246,7 +250,10 @@ Responda com o número da ação que quer executar ou me diga qual priorizar. �
     }],
   })
 
-  const msgFinal = (res.content[0] as { text: string }).text.trim()
+  msgFinal = (res.content[0] as { text: string }).text.trim() || msgFinal
+  } catch (e) {
+    console.error('[proativo] IA falhou, mandando resumo bruto:', e)
+  }
 
   await sendWhatsAppMessage({ phone: ownerPhone, message: msgFinal, userId })
 

@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
@@ -706,11 +707,20 @@ Gere de 3 a 8 AÇÕES DE VENDA cruzando comportamento × estoque × meta × cale
 Responda SOMENTE JSON:
 {"sugestoes":[{"tipo":"meta|promo|novidade|reativacao|vip|cross_sell|presente|evento|oportunidade","titulo":"curto e específico","descricao":"POR QUE este cliente vai querer isto — nomeie o comportamento analisado, ex: 'Samir compra Aramis em 83% dos itens e veste M; chegou polo Aramis M essa semana'","evidencia":"números que sustentam (compras, %, dias, valores)","prioridade":1,"acao":{"tipo":"enviar_mensagem|campanha|alerta","clientes":["C1"],"sugestao_mensagem":"..."}}]}`
 
-  const res = await anthropic.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 4000,
-    messages: [{ role: 'user', content: prompt }],
-  })
+  let res
+  try {
+    res = await anthropic.messages.create({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 4000,
+      messages: [{ role: 'user', content: prompt }],
+    })
+  } catch (e) {
+    /* Camada 1 (perfis/temperatura/funil calculados em código) JÁ foi
+       salva acima — sem crédito só faltam as sugestões escritas pela IA.
+       Devolve erro claro em vez de estourar 500 no cron/tela. */
+    console.error('[inteligencia/motor] IA falhou:', e)
+    return { ok: false, clientes: perfis.length, erro: `${mensagemErroIA(e)} Os perfis dos clientes foram atualizados mesmo assim; só as sugestões novas ficaram pra depois.` }
+  }
 
   const text = (res.content[0] as { text: string }).text
   const jsonMatch = text.match(/\{[\s\S]*\}/)

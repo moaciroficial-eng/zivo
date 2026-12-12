@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 import { createServerClient } from '@supabase/ssr'
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
@@ -84,7 +85,8 @@ export async function POST(request: NextRequest) {
     const data = JSON.parse(jsonMatch[0])
     return NextResponse.json(data)
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Erro desconhecido'
-    return NextResponse.json({ error: `Erro ao processar documento: ${msg}` }, { status: 500 })
+    console.error('[import-nfe] IA falhou:', err)
+    const msg = mensagemErroIA(err)
+    return NextResponse.json({ error: msg }, { status: 502 })
   }
 }

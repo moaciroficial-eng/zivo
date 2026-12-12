@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 const anthropic = new Anthropic({ maxRetries: 1 })
 
@@ -47,6 +48,43 @@ export async function POST(request: NextRequest) {
     if (!texto) return NextResponse.json({ ok: false, erro: 'A IA não conseguiu sugerir uma resposta agora.' })
     return NextResponse.json({ ok: true, sugestao: texto })
   } catch (e) {
-    return NextResponse.json({ ok: false, erro: e instanceof Error ? e.message : 'Falha ao gerar sugestão.' }, { status: 502 })
+    /* IA fora do ar (sem crédito etc.): em vez de erro cru em inglês ou
+       tela muda, tenta uma RESPOSTA PRONTA que o dono já cadastrou e que
+       casa com a última mensagem do cliente. Só usa texto sem placeholder
+       [colchetes] — placeholder não pode ir pro cliente nem como sugestão.
+       O dono continua revisando no campo antes de enviar, como sempre. */
+    console.error('[sugerir-resposta] IA falhou:', e)
+    const ultimaCliente = [...(mensagens ?? [])].find(m => m.direcao !== 'enviada')?.conteudo ?? ''
+    const pronta = await respostaProntaPorRegra(admin, user.id, ultimaCliente, nomeCliente).catch(() => null)
+    if (pronta) {
+      return NextResponse.json({ ok: true, sugestao: pronta, aviso: `${mensagemErroIA(e)} Usei uma resposta pronta sua como sugestão — confere antes de enviar.` })
+    }
+    return NextResponse.json({ ok: false, erro: `${mensagemErroIA(e)} Você pode responder na mão ou usar uma resposta pronta (digita / no campo).` }, { status: 502 })
   }
+}
+
+const norm = (s: string) => (s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+
+/* Casa a última mensagem do cliente com o atalho de uma resposta pronta
+   já cadastrada pelo dono. Sem casamento claro, devolve null — nunca
+   inventa texto nem preço/prazo. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function respostaProntaPorRegra(admin: any, userId: string, ultimaCliente: string, nomeCliente: string): Promise<string | null> {
+  const t = norm(ultimaCliente)
+  if (!t) return null
+  const regras: [RegExp, string[]][] = [
+    [/\bpix\b/, ['pix']],
+    [/horario|endereco|onde fica|aberto|abre|fecha/, ['horario']],
+    [/troca|trocar/, ['troca']],
+    [/entrega|entregar|frete|envia/, ['entrega']],
+    [/parcela|parcelar|cartao|credito/, ['parcelamento']],
+    [/condicional|experimentar em casa|levar pra casa/, ['condicional']],
+  ]
+  const atalhos = regras.find(([re]) => re.test(t))?.[1]
+  if (!atalhos) return null
+  const { data } = await admin.from('respostas_prontas')
+    .select('atalho, texto').eq('user_id', userId).in('atalho', atalhos).limit(1)
+  const texto = data?.[0]?.texto as string | undefined
+  if (!texto || texto.includes('[')) return null
+  return texto.replace(/\{nome\}/g, nomeCliente === 'cliente' ? 'você' : nomeCliente)
 }

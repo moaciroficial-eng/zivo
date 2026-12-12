@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 const anthropic = new Anthropic({ maxRetries: 1 })
 
@@ -62,6 +63,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ ok: true, filtro, avisos })
   } catch (e) {
-    return NextResponse.json({ ok: false, erro: e instanceof Error ? e.message : 'Falha ao interpretar o público.' }, { status: 502 })
+    console.error('[interpretar-publico] IA falhou:', e)
+    return NextResponse.json({ ok: false, erro: `${mensagemErroIA(e)} Escolhe o público pelos filtros manuais por enquanto.` }, { status: 502 })
   }
 }

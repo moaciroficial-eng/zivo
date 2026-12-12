@@ -60,6 +60,8 @@ export async function salvarAprendizado(
   const { default: Anthropic } = await import('@anthropic-ai/sdk')
   const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
+  let parsed: { titulo?: string; conteudo?: string; categoria?: string } | null = null
+  try {
   const res = await anthropic.messages.create({
     model: 'claude-haiku-4-5-20251001',
     max_tokens: 200,
@@ -79,7 +81,13 @@ Retorne:
 
   const raw = (res.content[0] as { text: string }).text.trim()
   const match = raw.match(/\{[\s\S]*\}/)
-  const parsed = match ? JSON.parse(match[0]) : { titulo: 'Aprendizado', conteudo: texto, categoria }
+  parsed = match ? JSON.parse(match[0]) : null
+  } catch (e) {
+    /* Sem IA, salva o texto do dono do jeito que ele escreveu — o
+       aprendizado não se perde por falta de crédito. */
+    console.error('[conhecimento] IA falhou, salvando texto bruto:', e)
+  }
+  if (!parsed) parsed = { titulo: 'Aprendizado', conteudo: texto, categoria }
 
   await admin.from('conhecimento').insert({
     user_id:   userId,

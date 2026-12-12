@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 import { calcularPerfis } from '@/lib/inteligencia/motor'
 import { clienteServeProduto } from '@/lib/tamanhos'
 
@@ -130,11 +131,17 @@ Monte a campanha. REGRAS:
 Responda SOMENTE JSON:
 {"titulo":"nome da campanha","objetivo":"o que ela busca","publico_descricao":"quem vai receber e por quê","publico_criterio":"compraram_presente_ocasiao|ativos|homens|mulheres|todos","mensagem":"texto com {nome}","produtos_destaque":["..."],"dica":"..."}`
 
-  const res = await anthropic.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 1200,
-    messages: [{ role: 'user', content: prompt }],
-  })
+  let res
+  try {
+    res = await anthropic.messages.create({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 1200,
+      messages: [{ role: 'user', content: prompt }],
+    })
+  } catch (e) {
+    console.error('[inteligencia/campanhas] IA falhou:', e)
+    return { ...vazio, erro: mensagemErroIA(e) }
+  }
 
   const text = (res.content[0] as { text: string }).text
   const m = text.match(/\{[\s\S]*\}/)

@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
@@ -169,7 +170,7 @@ Regras:
     parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : {}
   } catch (err) {
     console.error('Agente dados - erro IA:', err)
-    return NextResponse.json({ ok: false, error: 'Erro na análise IA' }, { status: 500 })
+    return NextResponse.json({ ok: false, error: mensagemErroIA(err), ia_indisponivel: true }, { status: 502 })
   }
 
   /* Salva/atualiza insights do contato */
@@ -281,12 +282,20 @@ REGRAS:
 
 Escreva APENAS a mensagem a enviar, sem explicação:`
 
-    const respostaIA = await anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 200,
-      messages: [{ role: 'user', content: promptResposta }],
-    })
-    const sugestao = (respostaIA.content[0] as { text: string }).text.trim()
+    let sugestao: string
+    try {
+      const respostaIA = await anthropic.messages.create({
+        model: 'claude-haiku-4-5-20251001',
+        max_tokens: 200,
+        messages: [{ role: 'user', content: promptResposta }],
+      })
+      sugestao = (respostaIA.content[0] as { text: string }).text.trim()
+    } catch (e) {
+      /* Insights já foram salvos; só a sugestão escrita ficou faltando.
+         Não derruba a rota (era 500 mudo no webhook). */
+      console.error('[agentes/dados] IA falhou na sugestão:', e)
+      return NextResponse.json({ ok: true, perfil: { temperatura: parsed.temperatura, resumo: parsed.resumo, alertas: parsed.alertas }, sugestao_ia: null, ia_indisponivel: true })
+    }
 
     /* Salva como alerta especial de sugestão de resposta */
     await supabase.from('agente_logs').insert({
