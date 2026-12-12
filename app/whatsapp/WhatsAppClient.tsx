@@ -8,6 +8,8 @@ import { clienteServeProduto } from '@/lib/tamanhos'
 import type { ProdutoResolvido } from '@/lib/ofertas'
 import { VAPID_PUBLIC_KEY } from '@/lib/push-public'
 import { iniciaisContato, indiceCorAvatar } from '@/lib/avatar-contato'
+import PlayerAudio from './PlayerAudio'
+import BibliotecaOfertas from './BibliotecaOfertas'
 
 type Contato = {
   id: string
@@ -299,6 +301,10 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   const [quadroOrigemId, setQuadroOrigemId] = useState<string | null>(null)
   const [quadroItens, setQuadroItens] = useState<ItemQuadro[]>([])
   const [quadroTrocaTamanho, setQuadroTrocaTamanho] = useState('')
+  // Biblioteca de ofertas salvas (todas as ofertas enviadas, sem entrar em conversa)
+  const [showBiblioteca, setShowBiblioteca] = useState(false)
+  const [salvandoQuadro, setSalvandoQuadro] = useState(false)
+  const [quadroSalvoMsg, setQuadroSalvoMsg] = useState<string | null>(null)
   /* Texto cru do preço por item enquanto digita -- formata só no blur,
      senão o value reformatado a cada tecla briga com a digitação. */
   const [precoTexto, setPrecoTexto] = useState<Record<string, string>>({})
@@ -1259,6 +1265,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
      já rechecando estoque (esgotado sai sozinho, aviso quando o tamanho
      que tinha acabou mas tem outro). */
   async function abrirQuadro(ofertaId: string) {
+    setQuadroSalvoMsg(null)
     setQuadroAberto(true)
     setQuadroLoading(true)
     setQuadroItens([])
@@ -1327,6 +1334,51 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     }
     setQuadroItens(prev => prev.map(x => x.estoque_id === it.estoque_id ? { ...x, preco_por: n } : x))
     setPrecoTexto(prev => ({ ...prev, [it.estoque_id]: n.toFixed(2).replace('.', ',') }))
+  }
+
+  /* Liga/desliga um tamanho de UMA peça do quadro (só tamanhos com estoque). */
+  function alternarTamanhoQuadro(estoqueId: string, tam: string) {
+    setQuadroItens(prev => prev.map(it => {
+      if (it.estoque_id !== estoqueId || it.esgotado) return it
+      const tem = it.tamanhos.includes(tam)
+      return { ...it, tamanhos: tem ? it.tamanhos.filter(t => t !== tam) : [...it.tamanhos, tam] }
+    }))
+  }
+
+  /* Salva preço/tamanho ajustados de volta na oferta salva (biblioteca),
+     sem enviar pra ninguém. Peça removida/esgotada sai da oferta salva --
+     pede confirmação quando isso vai acontecer. */
+  async function salvarAlteracoesQuadro() {
+    if (!quadroOrigemId || salvandoQuadro) return
+    const pecas: PecaOferta[] = quadroItens.filter(it => !it.removido)
+      .map(({ removido, tamanhosDisponiveis, esgotado, ...peca }) => peca)
+    if (pecas.length === 0) { setQuadroSalvoMsg('Nenhuma peça pra salvar.'); return }
+    const removidas = quadroItens.filter(it => it.removido).length
+    const executar = async () => {
+      setSalvandoQuadro(true)
+      setQuadroSalvoMsg(null)
+      try {
+        const res = await fetch(`/api/whatsapp/ofertas/${quadroOrigemId}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pecas }),
+        })
+        const d = await res.json().catch(() => null)
+        setQuadroSalvoMsg(d?.ok ? 'Alterações salvas na oferta ✓' : (d?.erro || 'Falha ao salvar as alterações.'))
+      } catch {
+        setQuadroSalvoMsg('Falha ao salvar as alterações.')
+      } finally {
+        setSalvandoQuadro(false)
+      }
+    }
+    if (removidas > 0) {
+      pedirConfirm(
+        `Salvar vai tirar ${removidas} peça${removidas > 1 ? 's' : ''} removida${removidas > 1 ? 's' : ''}/esgotada${removidas > 1 ? 's' : ''} da oferta salva. Continuar?`,
+        executar,
+        { titulo: 'Salvar alterações', confirmar: 'Salvar' },
+      )
+    } else {
+      executar()
+    }
   }
 
   /* Troca o tamanho desejado de todas as peças ainda no quadro pro mesmo
@@ -1801,9 +1853,13 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
         }),
       })
       const d = await res.json()
-      if (!d.ok) { setResultadoEncaminhar('Falha ao encaminhar a oferta.'); return }
+      if (!d.ok) { setResultadoEncaminhar(d.erro || 'Falha ao encaminhar a oferta.'); return }
       const falhas = (d.resultados ?? []).filter((r: { ok: boolean }) => !r.ok).length
-      setResultadoEncaminhar(falhas > 0 ? `Encaminhado — ${falhas} falharam.` : 'Oferta encaminhada!')
+      const removidas: { nome: string; motivo: string }[] = d.removidas ?? []
+      const avisoRemovidas = removidas.length > 0
+        ? ` Não enviei ${removidas.map(r => r.nome).join(', ')} (${removidas.some(r => r.motivo === 'tamanho') ? 'tamanho acabou/esgotou' : 'esgotou'}).`
+        : ''
+      setResultadoEncaminhar((falhas > 0 ? `Encaminhado — ${falhas} falharam.` : 'Oferta encaminhada!') + avisoRemovidas)
       /* Trava o confirmar até fechar/trocar a seleção -- segundo clique não
          manda a oferta de novo (o modal fecha sozinho em 1,5s). */
       setOfertaEncaminhada(true)
@@ -1819,7 +1875,17 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     if (!ofertaPendente) return
     setEnviandoPendente(true)
     try {
-      await fetch(`/api/whatsapp/ofertas/${ofertaPendente.id}/enviar-pendente`, { method: 'POST' })
+      const res = await fetch(`/api/whatsapp/ofertas/${ofertaPendente.id}/enviar-pendente`, { method: 'POST' })
+      const d = await res.json().catch(() => null)
+      if (!d?.ok) {
+        setSendError(d?.erro || 'Falha ao enviar a oferta.')
+        setTimeout(() => setSendError(null), 8000)
+        return
+      }
+      if ((d.removidas ?? []).length > 0) {
+        setSendError(`Enviei sem ${(d.removidas as { nome: string }[]).map(r => r.nome).join(', ')} — esgotou ou o tamanho acabou.`)
+        setTimeout(() => setSendError(null), 8000)
+      }
       setOfertaPendente(null)
     } catch {
       setSendError('Falha ao enviar a oferta.')
@@ -2022,6 +2088,16 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
               }`}
             >
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            </button>
+          </div>
+
+          {/* Biblioteca de ofertas salvas -- caminho rápido sem entrar em conversa */}
+          <div className="px-3 py-2 border-b border-zinc-800 shrink-0">
+            <button
+              onClick={() => setShowBiblioteca(true)}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold border border-[#C79A54]/50 text-[#E0B36A] bg-[#C79A54]/10 hover:bg-[#C79A54]/20 transition cursor-pointer"
+            >
+              📦 Ofertas salvas
             </button>
           </div>
 
@@ -2292,6 +2368,8 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                     </div>
                   ) : null
                   const audioUrl = (raw?.audio as Record<string, unknown> | undefined)?.audioUrl as string | undefined
+                  const audioDuracaoBruta = (raw?.audio as Record<string, unknown> | undefined)?.duracaoSeg
+                  const audioDuracao = typeof audioDuracaoBruta === 'number' ? audioDuracaoBruta : null
                   const videoUrl = (raw?.video as Record<string, unknown> | undefined)?.videoUrl as string | undefined
                   const stickerUrl = (raw?.sticker as Record<string, unknown> | undefined)?.stickerUrl as string | undefined
                   const docObj = raw?.document as Record<string, unknown> | undefined
@@ -2479,12 +2557,30 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                         {m.tipo === 'video' && videoUrl && (
                           <video controls src={videoUrl} className="max-w-full max-h-64" />
                         )}
-                        {/* Áudio */}
-                        {m.tipo === 'audio' && audioUrl && (
-                          <div className="px-3 pt-2">
-                            <audio controls src={audioUrl} className="w-full h-8" />
+                        {/* Áudio (recebido do cliente ou nota de voz enviada):
+                            player próprio Fio de Ouro -- o nativo do navegador
+                            ficava estranho/espremido no balão, sem velocidade
+                            e com vários tocando ao mesmo tempo. */}
+                        {m.tipo === 'audio' && (audioUrl ? (
+                          <div className="px-3 pt-2.5">
+                            <PlayerAudio
+                              src={audioUrl}
+                              duracaoInicial={audioDuracao}
+                              variante={enviada ? 'enviada' : 'recebida'}
+                            />
                           </div>
-                        )}
+                        ) : (
+                          /* Sem URL (download da mídia falhou no webhook):
+                             antes sobrava um balão vazio, só com a hora. */
+                          <div className="px-3 pt-2.5 flex items-center gap-2 opacity-70">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+                              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                              <line x1="12" y1="19" x2="12" y2="22" />
+                            </svg>
+                            <span className="text-xs">Áudio indisponível</span>
+                          </div>
+                        ))}
                         {/* Documento */}
                         {m.tipo === 'documento' && (
                           docUrl ? (
@@ -2616,9 +2712,15 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                     className="text-zinc-400 hover:text-red-400 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-xl px-3 py-2.5 transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                   </button>
-                  <div className="flex-1 flex items-center gap-2 bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-1.5 min-w-0">
-                    <audio controls src={audioPreview.url} className="flex-1 h-8 min-w-0" />
-                    <span className="text-xs text-zinc-500 tabular-nums shrink-0">{fmtDuracao(audioPreview.duracao)}</span>
+                  <div className="flex-1 flex items-center bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-1.5 min-w-0">
+                    {/* Mesmo player da conversa pra conferir a gravação antes de enviar */}
+                    <PlayerAudio
+                      key={audioPreview.url}
+                      src={audioPreview.url}
+                      duracaoInicial={audioPreview.duracao}
+                      variante="previa"
+                      className="flex-1 min-w-0"
+                    />
                   </div>
                   <button onClick={enviarAudioGravado} disabled={enviandoAudio} title="Enviar áudio"
                     className="bg-[#C79A54] hover:bg-[#d8ac68] disabled:opacity-40 disabled:cursor-not-allowed text-[#16151A] rounded-xl px-3.5 py-2.5 transition-colors shrink-0">
@@ -3023,6 +3125,13 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
         </div>
       )}
 
+      {showBiblioteca && (
+        <BibliotecaOfertas
+          onFechar={() => setShowBiblioteca(false)}
+          onAbrirOferta={ofertaId => { setShowBiblioteca(false); abrirQuadro(ofertaId) }}
+        />
+      )}
+
       {/* Quadro de "Copiar oferta" -- peças da oferta anterior, estoque rechecado */}
       {quadroAberto && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setQuadroAberto(false)}>
@@ -3070,6 +3179,20 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                       ) : (
                         <p className="text-[11px] text-zinc-500 mt-0.5">Tamanhos: {it.tamanhosDisponiveis.join(', ')}</p>
                       )}
+                      {!it.esgotado && it.tamanhosDisponiveis.length > 0 && (
+                        <div className="flex items-center gap-1 flex-wrap mt-1.5">
+                          {it.tamanhosDisponiveis.map(tam => (
+                            <button
+                              key={tam} type="button"
+                              onClick={() => alternarTamanhoQuadro(it.estoque_id, tam)}
+                              title={it.tamanhos.includes(tam) ? `Tirar o tamanho ${tam}` : `Incluir o tamanho ${tam}`}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition cursor-pointer ${it.tamanhos.includes(tam) ? 'bg-[#C79A54] text-zinc-950 border-[#C79A54]' : 'bg-zinc-900 border-zinc-700 text-zinc-500 hover:border-zinc-500'}`}
+                            >
+                              {tam}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       {!it.esgotado && (
                         <div className="flex items-center gap-1.5 mt-1.5 text-xs">
                           {it.preco_de != null && it.preco_de !== it.preco_por && (
@@ -3104,13 +3227,28 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
             </div>
 
             <div className="p-3 border-t border-zinc-800 shrink-0">
-              <button
-                onClick={abrirEscolherContatos}
-                disabled={quadroItens.every(it => it.removido)}
-                className="w-full text-sm font-semibold bg-[#C79A54] hover:bg-[#d8ac68] disabled:opacity-40 disabled:cursor-not-allowed rounded-lg py-2.5 transition cursor-pointer"
-              >
-                Escolher contatos →
-              </button>
+              {quadroSalvoMsg && (
+                <p className="text-[11px] text-[#E0B36A] text-center mb-2">{quadroSalvoMsg}</p>
+              )}
+              <div className="flex gap-2">
+                {quadroOrigemId && (
+                  <button
+                    onClick={salvarAlteracoesQuadro}
+                    disabled={salvandoQuadro || quadroLoading || quadroItens.every(it => it.removido)}
+                    title="Guarda preço e tamanhos ajustados na oferta salva, sem enviar"
+                    className="px-3 text-sm font-semibold border border-[#C79A54]/50 text-[#E0B36A] hover:bg-[#C79A54]/10 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg py-2.5 transition cursor-pointer shrink-0"
+                  >
+                    {salvandoQuadro ? 'Salvando…' : 'Salvar alterações'}
+                  </button>
+                )}
+                <button
+                  onClick={abrirEscolherContatos}
+                  disabled={quadroItens.every(it => it.removido)}
+                  className="flex-1 text-sm font-semibold bg-[#C79A54] hover:bg-[#d8ac68] disabled:opacity-40 disabled:cursor-not-allowed rounded-lg py-2.5 transition cursor-pointer"
+                >
+                  Escolher contatos →
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -115,3 +115,126 @@ export function resolverProdutoDaImagem(
     tamanhos: tamanhosAtuais, preco_de: de, preco_por: por ?? de,
   }
 }
+
+/* ══════════════════════════════════════════════════════════════
+   BIBLIOTECA DE OFERTAS SALVAS
+   Toda oferta enviada já fica salva na tabela `ofertas`; a biblioteca é o
+   lugar pra achar/reusar sem entrar na conversa de ninguém. Helpers puros
+   (nome automático, busca, resumo de preço, recheck de envio) pra testar
+   sem banco.
+   ══════════════════════════════════════════════════════════════ */
+
+export function tamanhosDaOferta(pecas: PecaOferta[]): string[] {
+  return [...new Set((pecas ?? []).flatMap(p => p.tamanhos ?? []).map(t => String(t).trim()).filter(Boolean))]
+}
+
+/* Nome automático editável: "Marcos · M · 12/12". Sem cliente conhecido,
+   "Oferta M · 12/12". Data no fuso da loja (America/Sao_Paulo). */
+export function nomeAutomaticoOferta(args: {
+  clienteNome?: string | null
+  pecas: PecaOferta[]
+  createdAt?: string | null
+}): string {
+  const tamanhos = tamanhosDaOferta(args.pecas)
+  const partes: string[] = []
+  const cliente = args.clienteNome?.trim()
+  partes.push(cliente ? cliente.split(/\s+/)[0] : 'Oferta')
+  if (tamanhos.length) partes.push(tamanhos.join('/'))
+  if (args.createdAt) {
+    const d = new Date(args.createdAt)
+    if (!Number.isNaN(d.getTime())) {
+      partes.push(new Intl.DateTimeFormat('pt-BR', {
+        day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo',
+      }).format(d))
+    }
+  }
+  return partes.join(' · ')
+}
+
+export function resumoPrecosOferta(pecas: PecaOferta[]): {
+  totalDe: number; totalPor: number; desconto: number; comPreco: number
+} {
+  let totalDe = 0, totalPor = 0, comPreco = 0
+  for (const p of pecas ?? []) {
+    if (p.preco_por == null) continue
+    comPreco++
+    totalPor += p.preco_por
+    totalDe += p.preco_de != null && p.preco_de > p.preco_por ? p.preco_de : p.preco_por
+  }
+  return { totalDe, totalPor, desconto: Math.max(0, totalDe - totalPor), comPreco }
+}
+
+const TAMANHOS_BUSCA = new Set(['pp', 'p', 'm', 'g', 'gg', 'xgg', 'xg', 'u', 'unico'])
+const normTamanho = (t: string) => norm(String(t)).replace(/[^a-z0-9]/g, '')
+
+/* Busca da biblioteca: todos os termos precisam casar (nome da oferta,
+   cliente original, peça, marca). Termo que é tamanho (M, GG, 42...) casa
+   só com tamanho exato da oferta -- senão "m" casaria com qualquer nome. */
+export function ofertaCombinaBusca(
+  oferta: { nome: string; clienteNome?: string | null; pecas: PecaOferta[] },
+  termoBruto: string,
+): boolean {
+  const termos = norm(termoBruto).split(/\s+/).filter(Boolean)
+  if (termos.length === 0) return true
+  const tamanhos = tamanhosDaOferta(oferta.pecas).map(normTamanho)
+  const texto = norm([
+    oferta.nome, oferta.clienteNome ?? '',
+    ...(oferta.pecas ?? []).flatMap(p => [p.nome, p.marca ?? '']),
+  ].join(' '))
+  return termos.every(t => {
+    if (TAMANHOS_BUSCA.has(t) || /^\d{2,3}$/.test(t)) return tamanhos.includes(normTamanho(t))
+    return texto.includes(t)
+  })
+}
+
+/* Recheck de estoque na hora de ENVIAR (servidor): peça esgotada/vendida e
+   peça cujo tamanho escolhido acabou NÃO são enviadas -- voltam em
+   `removidas` pra tela avisar. Tamanho que sobrou é o que fica salvo na
+   nova oferta. */
+export function filtrarPecasEnviaveis(
+  pecas: PecaOferta[],
+  estoque: { id: string; tamanhos: TamanhoQtd[] | null; status?: string | null }[],
+): { enviaveis: PecaOferta[]; removidas: { nome: string; motivo: 'esgotado' | 'tamanho' }[] } {
+  const porId = new Map(estoque.map(e => [e.id, e]))
+  const enviaveis: PecaOferta[] = []
+  const removidas: { nome: string; motivo: 'esgotado' | 'tamanho' }[] = []
+  for (const p of pecas ?? []) {
+    const e = porId.get(p.estoque_id)
+    const disponiveis = !e || e.status === 'vendido'
+      ? []
+      : (e.tamanhos ?? []).filter(t => Number(t.qtd) > 0).map(t => String(t.tamanho))
+    if (disponiveis.length === 0) { removidas.push({ nome: p.nome, motivo: 'esgotado' }); continue }
+    const escolhidos = (p.tamanhos ?? []).map(String)
+    if (escolhidos.length === 0) { enviaveis.push({ ...p, tamanhos: disponiveis }); continue }
+    const sobraram = escolhidos.filter(t => disponiveis.includes(t))
+    if (sobraram.length === 0) { removidas.push({ nome: p.nome, motivo: 'tamanho' }); continue }
+    enviaveis.push({ ...p, tamanhos: sobraram })
+  }
+  return { enviaveis, removidas }
+}
+
+/* Valida/limpa peças vindas do navegador antes de salvar (editar oferta).
+   Retorna null se qualquer peça estiver malformada. */
+export function sanitizarPecasOferta(input: unknown): PecaOferta[] | null {
+  if (!Array.isArray(input) || input.length === 0 || input.length > 50) return null
+  const pecas: PecaOferta[] = []
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') return null
+    const p = raw as Record<string, unknown>
+    const preco = (v: unknown): number | null | undefined =>
+      v == null ? null : (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+    const de = preco(p.preco_de), por = preco(p.preco_por)
+    if (typeof p.estoque_id !== 'string' || !p.estoque_id) return null
+    if (typeof p.nome !== 'string' || !p.nome.trim()) return null
+    if (typeof p.foto_url !== 'string' || !p.foto_url) return null
+    if (!Array.isArray(p.tamanhos) || p.tamanhos.some(t => typeof t !== 'string')) return null
+    if (de === undefined || por === undefined) return null
+    pecas.push({
+      estoque_id: p.estoque_id, nome: p.nome.trim().slice(0, 200),
+      marca: typeof p.marca === 'string' && p.marca.trim() ? p.marca.trim().slice(0, 100) : null,
+      foto_url: p.foto_url, tamanhos: (p.tamanhos as string[]).map(t => t.trim()).filter(Boolean).slice(0, 20),
+      preco_de: de, preco_por: por,
+    })
+  }
+  return pecas
+}
