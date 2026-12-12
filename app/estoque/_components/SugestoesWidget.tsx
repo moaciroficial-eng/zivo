@@ -64,6 +64,7 @@ export default function SugestoesWidget({
   const [loading, setLoading] = useState(false)
   const [analisado, setAnalisado] = useState(false)
   const [aplicando, setAplicando] = useState<string | null>(null)
+  const [erroAnalise, setErroAnalise] = useState<string | null>(null)
 
   useEffect(() => { setIgnoradas(loadIgnoradas()) }, [])
 
@@ -72,19 +73,24 @@ export default function SugestoesWidget({
   async function analisar() {
     setLoading(true)
     setAnalisado(false)
+    setErroAnalise(null)
     try {
       const res = await fetch('/api/sugestoes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ produtos }),
       })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data: Sugestao[] = await res.json()
+      const data = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(data?.erro || `HTTP ${res.status}`)
       // filtra as já ignoradas
       const ignoradasAtual = loadIgnoradas()
       setSugestoes(data.filter(s => !ignoradasAtual.has(s.id)))
       setIgnoradas(ignoradasAtual)
-    } catch { /* falha silenciosa — botão fica disponível para retry */ }
+    } catch (e) {
+      /* Antes era falha silenciosa e a tela dizia "nenhum problema
+         encontrado" mesmo com a IA fora do ar — falso verde. */
+      setErroAnalise(e instanceof Error ? e.message : 'IA indisponível no momento.')
+    }
     finally { setLoading(false); setAnalisado(true) }
   }
 
@@ -137,7 +143,17 @@ export default function SugestoesWidget({
   // Após análise
   return (
     <div className="mb-5">
-      {visiveis.length === 0 ? (
+      {erroAnalise ? (
+        <div className="flex items-center justify-between gap-3 text-sm bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3">
+          <span className="text-zinc-300">{erroAnalise}</span>
+          <button
+            onClick={analisar}
+            className="text-xs text-zinc-500 hover:text-zinc-300 transition cursor-pointer shrink-0"
+          >
+            Tentar de novo
+          </button>
+        </div>
+      ) : visiveis.length === 0 ? (
         <div className="flex items-center justify-between gap-3 text-sm bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3">
           <div className="flex items-center gap-2 text-emerald-400">
             <IconCheck />

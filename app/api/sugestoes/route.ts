@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { mensagemErroIA } from '@/lib/ia-erro'
 import { createServerClient } from '@supabase/ssr'
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
@@ -33,7 +34,9 @@ export async function POST(request: NextRequest) {
     marca: p.marca,
   }))
 
-  const response = await anthropic.messages.create({
+  let response
+  try {
+    response = await anthropic.messages.create({
     model: 'claude-haiku-4-5-20251001',
     max_tokens: 1024,
     messages: [{
@@ -62,8 +65,12 @@ Para "preco_anomalia": campo=null, valor_sugerido=null
 
 Produtos:
 ${JSON.stringify(amostra)}`,
-    }],
-  })
+      }],
+    })
+  } catch (e) {
+    console.error('[sugestoes] IA falhou:', e)
+    return NextResponse.json({ erro: mensagemErroIA(e) }, { status: 502 })
+  }
 
   const text = response.content[0].type === 'text' ? response.content[0].text.trim() : '[]'
   const match = text.match(/\[[\s\S]*\]/)
