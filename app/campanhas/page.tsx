@@ -3,6 +3,11 @@ import { redirect } from 'next/navigation'
 import CampanhasClient from './CampanhasClient'
 import { proximasDatas } from '@/lib/datas-comemorativas'
 
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = { title: 'Campanhas — Terny' }
+
+
 export default async function CampanhasPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()

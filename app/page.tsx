@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import type { Metadata } from 'next'
 import { Wordmark } from '@/app/components/Wordmark'
+import { LogoMark } from '@/app/components/LogoMark'
 import { Sora } from 'next/font/google'
 import { createClient } from '@/lib/supabase/server'
 
@@ -30,23 +31,23 @@ export default async function LandingPage() {
   const { data: { user } } = await supabase.auth.getUser()
 
   return (
-    <div className="min-h-screen bg-[#070A0F] text-[#16151A] antialiased selection:bg-[#C79A54]/30">
+    <div className="min-h-screen bg-[#0B0B0D] text-[#F4EFE7] antialiased selection:bg-[#C79A54]/30">
       {/* Nav */}
-      <nav className="sticky top-0 z-40 backdrop-blur-xl bg-[#070A0F]/70 border-b border-white/5">
+      <nav className="sticky top-0 z-40 backdrop-blur-xl bg-[#0B0B0D]/70 border-b border-white/5">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <Logo />
+            <LogoMark />
             <Wordmark className="text-lg" />
           </div>
           <div className="flex items-center gap-1">
             <a href="#ecossistema" className="hidden sm:inline text-sm text-zinc-400 hover:text-white px-3 py-2 rounded-lg transition">Como funciona</a>
             <a href="#planos" className="hidden sm:inline text-sm text-zinc-400 hover:text-white px-3 py-2 rounded-lg transition">Planos</a>
             {user ? (
-              <Link href="/dashboard" className="text-sm font-semibold bg-white text-zinc-950 hover:bg-zinc-200 rounded-full px-4 py-2 transition">Ir pro painel</Link>
+              <Link href="/dashboard" className="text-sm font-semibold bg-gradient-to-r from-[#C79A54] to-[#A67C3D] text-[#16151A] hover:opacity-90 rounded-full px-4 py-2 transition">Ir pro painel</Link>
             ) : (
               <>
                 <Link href="/login" className="text-sm text-zinc-300 hover:text-white px-3 py-2 transition">Entrar</Link>
-                <Link href="/signup" className="text-sm font-semibold bg-white text-zinc-950 hover:bg-zinc-200 rounded-full px-4 py-2 transition">Começar</Link>
+                <Link href="/signup" className="text-sm font-semibold bg-gradient-to-r from-[#C79A54] to-[#A67C3D] text-[#16151A] hover:opacity-90 rounded-full px-4 py-2 transition">Começar</Link>
               </>
             )}
           </div>
@@ -55,7 +56,7 @@ export default async function LandingPage() {
 
       {/* Hero — foco no RESULTADO */}
       <section className="relative overflow-hidden">
-        <div className="absolute inset-0 bg-[radial-gradient(70%_55%_at_50%_-10%,rgba(124,58,237,0.22),transparent_60%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(70%_55%_at_50%_-10%,rgba(199,154,84,0.18),transparent_60%)]" />
         <div className="absolute inset-0 bg-[radial-gradient(40%_40%_at_85%_20%,rgba(0,212,170,0.10),transparent_60%)]" />
         <div className="relative max-w-4xl mx-auto px-6 pt-24 pb-20 text-center">
           <span className="inline-flex items-center gap-2 text-xs font-medium text-zinc-300 bg-white/5 border border-white/10 rounded-full px-3.5 py-1.5 mb-7">
@@ -69,7 +70,7 @@ export default async function LandingPage() {
             O Terny transforma os clientes que você <span className="text-zinc-200">já tem</span> em vendas — acha quem quer cada produto, monta a campanha e fala no WhatsApp por você. Sem precisar lembrar de nada.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mt-10">
-            <Link href={user ? '/dashboard' : '/signup'} className="group w-full sm:w-auto text-center font-semibold bg-white text-zinc-950 hover:bg-zinc-200 rounded-full px-8 py-4 transition shadow-2xl shadow-[#3a2c14]/30">
+            <Link href={user ? '/dashboard' : '/signup'} className="group w-full sm:w-auto text-center font-semibold bg-gradient-to-r from-[#C79A54] to-[#A67C3D] text-[#16151A] hover:opacity-90 rounded-full px-8 py-4 transition shadow-2xl shadow-[#3a2c14]/30">
               {user ? 'Ir pro painel' : 'Começar agora'} <span className="inline-block transition-transform group-hover:translate-x-0.5">→</span>
             </Link>
             <a href="#ecossistema" className="w-full sm:w-auto text-center text-zinc-200 border border-white/10 hover:border-white/25 bg-white/[0.02] rounded-full px-8 py-4 transition">Ver como funciona</a>
@@ -100,7 +101,7 @@ export default async function LandingPage() {
 
           {/* 2. Cérebro — destaque */}
           <div className="relative w-full max-w-md">
-            <div className="absolute -inset-4 bg-[radial-gradient(50%_60%_at_50%_50%,rgba(124,58,237,0.25),transparent)] blur-xl" />
+            <div className="absolute -inset-4 bg-[radial-gradient(50%_60%_at_50%_50%,rgba(199,154,84,0.20),transparent)] blur-xl" />
             <div className="relative rounded-2xl border border-[#C79A54]/40 bg-gradient-to-b from-[#C79A54]/20 to-[#A67C3D]/5 p-5 text-center">
               <div className="text-3xl mb-1">🧠</div>
               <p className={`${display.className} font-bold text-white`}>O cérebro do Terny</p>
@@ -209,7 +210,7 @@ export default async function LandingPage() {
                   </li>
                 ))}
               </ul>
-              <Link href="/signup" className={`text-center font-semibold rounded-full px-5 py-3.5 transition ${p.destaque ? 'bg-white text-zinc-950 hover:bg-zinc-200' : 'bg-white/10 hover:bg-white/15 text-white'}`}>
+              <Link href="/signup" className={`text-center font-semibold rounded-full px-5 py-3.5 transition ${p.destaque ? 'bg-gradient-to-r from-[#C79A54] to-[#A67C3D] text-[#16151A] hover:opacity-90' : 'bg-white/10 hover:bg-white/15 text-white'}`}>
                 Começar com {p.nome}
               </Link>
             </div>
@@ -221,11 +222,11 @@ export default async function LandingPage() {
       {/* CTA final */}
       <section className="max-w-4xl mx-auto px-6 pb-24">
         <div className="relative overflow-hidden rounded-[2rem] border border-white/10 p-12 text-center">
-          <div className="absolute inset-0 bg-[radial-gradient(60%_100%_at_50%_0%,rgba(124,58,237,0.25),transparent)]" />
+          <div className="absolute inset-0 bg-[radial-gradient(60%_100%_at_50%_0%,rgba(199,154,84,0.20),transparent)]" />
           <div className="relative">
             <h2 className={`${display.className} text-3xl sm:text-4xl font-bold tracking-tight`}>Sua loja vendendo sozinha começa hoje.</h2>
             <p className="text-zinc-400 mt-3 max-w-lg mx-auto">Coloca sua base e deixa o Terny trabalhar. Em minutos você vê a primeira oportunidade.</p>
-            <Link href={user ? '/dashboard' : '/signup'} className="inline-flex items-center gap-1.5 mt-8 font-semibold bg-white text-zinc-950 hover:bg-zinc-200 rounded-full px-9 py-4 transition">
+            <Link href={user ? '/dashboard' : '/signup'} className="inline-flex items-center gap-1.5 mt-8 font-semibold bg-gradient-to-r from-[#C79A54] to-[#A67C3D] text-[#16151A] hover:opacity-90 rounded-full px-9 py-4 transition">
               {user ? 'Ir pro painel' : 'Criar minha conta'} →
             </Link>
           </div>
@@ -235,7 +236,7 @@ export default async function LandingPage() {
       {/* Footer */}
       <footer className="border-t border-white/5">
         <div className="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-zinc-500">
-          <div className="flex items-center gap-2"><Logo small /><Wordmark className="text-zinc-300" /></div>
+          <div className="flex items-center gap-2"><LogoMark size={24} /><Wordmark className="text-zinc-300" /></div>
           <div className="flex items-center gap-5">
             <Link href="/login" className="hover:text-zinc-300 transition">Entrar</Link>
             <Link href="/termos" className="hover:text-zinc-300 transition">Termos</Link>
@@ -264,15 +265,3 @@ function Conector() {
   return <div className="w-px h-8 bg-gradient-to-b from-[#C79A54]/50 to-[#C79A54]/10 my-1" />
 }
 
-/* Logo Terny — squircle com "seta de crescimento" (vende o resultado) */
-function Logo({ small }: { small?: boolean }) {
-  const s = small ? 24 : 32
-  return (
-    <svg width={s} height={s} viewBox="0 0 32 32" fill="none" className="shadow-lg shadow-black/30 rounded-[9px]">
-      <rect x="0.5" y="0.5" width="31" height="31" rx="9" fill="#141317" />
-      {/* "t" dourado (Fio de Ouro) */}
-      <path d="M16 9 L16 23" stroke="#C79A54" strokeWidth="2.7" strokeLinecap="round" />
-      <path d="M10.5 13 L21.5 13" stroke="#C79A54" strokeWidth="2.7" strokeLinecap="round" />
-    </svg>
-  )
-}

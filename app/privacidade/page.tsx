@@ -1,5 +1,10 @@
 import Link from 'next/link'
 
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = { title: 'Política de Privacidade — Terny' }
+
+
 export default function PrivacidadePage() {
   return (
     <main className="min-h-screen bg-[#09090b] text-zinc-300 px-4 py-12">

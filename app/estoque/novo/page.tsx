@@ -5,6 +5,11 @@ import EstoqueFormPage from '../_components/EstoqueFormPage'
 import ClearScanCookie from '../_components/ClearScanCookie'
 import type { ScanData } from '../actions'
 
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = { title: 'Novo produto — Terny' }
+
+
 export default async function NovoEstoquePage({
   searchParams,
 }: {

@@ -281,8 +281,8 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
         <Link href="/dashboard" onClick={onClose} className="flex items-center gap-2.5 group">
           {/* Logo: ponto pulsante */}
           <div className="relative w-8 h-8 flex items-center justify-center shrink-0">
-            <span className="absolute inline-flex h-3.5 w-3.5 rounded-full bg-[#C79A54] zivo-dot-ring" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#C79A54] zivo-dot-core" />
+            <span className="absolute inline-flex h-3.5 w-3.5 rounded-full bg-[#C79A54] terny-dot-ring" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#C79A54] terny-dot-core" />
           </div>
           <Wordmark className="text-white text-lg" />
         </Link>

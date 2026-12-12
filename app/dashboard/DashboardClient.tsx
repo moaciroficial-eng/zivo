@@ -669,7 +669,7 @@ export default function DashboardClient({
   const [showNextDays,     setShowNextDays]     = useState(false)
   const [valoresVisiveisRaw, setValoresVisiveisRaw] = useState(() => {
     if (typeof window === 'undefined') return false
-    return localStorage.getItem('zivo:valoresVisiveis') === '1'
+    return (localStorage.getItem('terny:valoresVisiveis') ?? localStorage.getItem('zivo:valoresVisiveis')) === '1'
   })
   // No modo funcionária os valores do mês atual APARECEM (sem o toggle de ocultar);
   // o que fica escondido é o lucro (via prop null) e o painel de saúde financeira.
@@ -814,7 +814,7 @@ export default function DashboardClient({
               <button
                 onClick={() => setValoresVisiveisRaw(v => {
                   const next = !v
-                  localStorage.setItem('zivo:valoresVisiveis', next ? '1' : '0')
+                  localStorage.setItem('terny:valoresVisiveis', next ? '1' : '0'); localStorage.removeItem('zivo:valoresVisiveis')
                   return next
                 })}
                 className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-500 rounded-lg px-2.5 py-1.5 transition cursor-pointer"
