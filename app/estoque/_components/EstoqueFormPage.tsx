@@ -349,14 +349,27 @@ export default function EstoqueFormPage({
       .map(v => v.id)
     if (!variantIds.includes(prodId)) variantIds.push(prodId)
 
+    /* Foto nova/trocada nasce aguardando melhoria da Muse, com a
+       original guardada. Sem a migration no banco (preview compartilha
+       produção), cai pro salvamento antigo sem quebrar. */
+    const melhoria = { status_foto: 'pendente', url_original: publicUrl, storage_path_original: path, melhorada_em: null }
     if (fotoId) {
-      const { error } = await supabase.from('biblioteca_fotos')
-        .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds }).eq('id', fotoId)
+      let { error } = await supabase.from('biblioteca_fotos')
+        .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds, ...melhoria }).eq('id', fotoId)
+      if (error) {
+        const retry = await supabase.from('biblioteca_fotos')
+          .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds }).eq('id', fotoId)
+        error = retry.error
+      }
       if (error) throw new Error(error.message)
     } else {
-      const { data: newFoto, error } = await supabase.from('biblioteca_fotos').insert({
-        user_id: user.id, url: publicUrl, storage_path: path, modelo, marca: prodMarca, estoque_ids: variantIds,
-      }).select('id').maybeSingle()
+      const base = { user_id: user.id, url: publicUrl, storage_path: path, modelo, marca: prodMarca, estoque_ids: variantIds }
+      let { data: newFoto, error } = await supabase.from('biblioteca_fotos')
+        .insert({ ...base, ...melhoria }).select('id').maybeSingle()
+      if (error) {
+        const retry = await supabase.from('biblioteca_fotos').insert(base).select('id').maybeSingle()
+        newFoto = retry.data; error = retry.error
+      }
       if (error) throw new Error(error.message)
       if (newFoto) setFotoId(newFoto.id)
     }
