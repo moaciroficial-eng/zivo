@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  alertasNovoCrediario, hojeLoja, limiteCrediario, montarParcelasCrediario,
-  saldoParcela, scorePagador, totalAReceber, type CrediarioResumo,
+  alertasNovoCrediario, classificarUrgencia, hojeLoja, limiteCrediario,
+  montarParcelasCrediario, saldoParcela, scorePagador, telefoneWhatsApp,
+  textoReciboCrediario, totalAReceber, type CrediarioResumo,
 } from '../lib/crediario.ts'
 
 const parcela = (over: Partial<CrediarioResumo['parcelas_crediario'][number]> = {}) => ({
@@ -88,4 +89,54 @@ test('alertas: atrasado e acima do limite avisam, sem travar', () => {
   const alertas = alertasNovoCrediario(atrasado, lim, 500)
   assert.ok(alertas.some(a => a.nivel === 'perigo' && a.texto.includes('atrasado')))
   assert.ok(alertas.some(a => a.texto.includes('limite')))
+})
+
+test('urgência: atrasado manda, hoje, semana, depois e quitado', () => {
+  const hoje = '2026-12-15'
+  const atrasado = classificarUrgencia(crediario([
+    parcela({ id: 'a', data_vencimento: '2026-12-20' }),
+    parcela({ id: 'b', numero: 2, data_vencimento: '2026-11-15' }),
+  ]), hoje)
+  assert.equal(atrasado.urgencia, 'atrasado')
+  assert.equal(atrasado.parcelasAtrasadas, 1)
+  assert.equal(atrasado.valorAtrasado, 100)
+  assert.equal(atrasado.proximaParcela?.id, 'b')
+
+  assert.equal(classificarUrgencia(crediario([parcela({ data_vencimento: hoje })]), hoje).urgencia, 'hoje')
+  assert.equal(classificarUrgencia(crediario([parcela({ data_vencimento: '2026-12-22' })]), hoje).urgencia, 'semana')
+  assert.equal(classificarUrgencia(crediario([parcela({ data_vencimento: '2026-12-23' })]), hoje).urgencia, 'depois')
+  assert.equal(classificarUrgencia(crediario([
+    parcela({ valor_pago: 100, pago: true, data_pagamento: '2026-12-10' }),
+  ], { status: 'quitado' }), hoje).urgencia, 'quitado')
+  // parcial atrasado conta só o saldo
+  const parcial = classificarUrgencia(crediario([
+    parcela({ valor: 100, valor_pago: 40, data_vencimento: '2026-12-01' }),
+  ]), hoje)
+  assert.equal(parcial.valorAtrasado, 60)
+  assert.equal(parcial.saldo, 60)
+})
+
+test('recibo: parcial mostra o que falta, quitação encerra', () => {
+  const parcial = textoReciboCrediario({
+    nomeLoja: 'Moca.us', clienteNome: 'Maria Silva', valorRecebido: 100,
+    forma: 'pix', dataPagamento: '2026-12-03', saldoRestante: 150,
+    proximoVencimento: '2027-01-03',
+  })
+  assert.ok(parcial.includes('Maria'))
+  assert.ok(parcial.includes('03/12/2026'))
+  assert.ok(parcial.includes('150'))
+  assert.ok(parcial.includes('03/01/2027'))
+
+  const quitado = textoReciboCrediario({
+    clienteNome: 'Maria Silva', valorRecebido: 150, forma: 'dinheiro',
+    dataPagamento: '2026-12-15', saldoRestante: 0,
+  })
+  assert.ok(quitado.includes('quitado'))
+})
+
+test('telefone do WhatsApp normaliza com 55', () => {
+  assert.equal(telefoneWhatsApp('(77) 99999-1234'), '5577999991234')
+  assert.equal(telefoneWhatsApp('5577999991234'), '5577999991234')
+  assert.equal(telefoneWhatsApp('123'), null)
+  assert.equal(telefoneWhatsApp(null), null)
 })

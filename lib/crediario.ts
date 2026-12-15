@@ -283,3 +283,95 @@ export function rotuloForma(forma: string | null | undefined): string {
   return FORMAS_RECEBIMENTO.find(f => f.value === forma)?.label
     ?? (forma === 'outros' ? 'Não registrada' : forma ?? '—')
 }
+
+/* ── Setor Crediário: urgência da dívida e recibo ─────────────── */
+
+export type UrgenciaCrediario = 'atrasado' | 'hoje' | 'semana' | 'depois' | 'quitado'
+
+export type ClassificacaoUrgencia = {
+  urgencia: UrgenciaCrediario
+  /* próxima parcela em aberto (a mais urgente), se houver */
+  proximaParcela: ParcelaCrediario | null
+  saldo: number
+  valorAtrasado: number
+  parcelasAtrasadas: number
+  maiorAtrasoDias: number
+}
+
+function somarDias(data: string, dias: number): string {
+  const d = new Date(`${data.slice(0, 10)}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + dias)
+  return d.toISOString().slice(0, 10)
+}
+
+/* Em que gaveta a dívida cai na tela do setor: atrasado manda, depois
+   vencendo hoje, esta semana (próximos 7 dias) e o resto. Quitado é
+   saldo zero. A próxima parcela é a aberta de vencimento mais antigo. */
+export function classificarUrgencia(
+  c: CrediarioResumo,
+  hoje: string = hojeLoja(),
+): ClassificacaoUrgencia {
+  const abertas = c.parcelas_crediario
+    .filter(p => saldoParcela(p) > 0.005)
+    .sort((a, b) => a.data_vencimento.localeCompare(b.data_vencimento) || a.numero - b.numero)
+  const saldo = saldoCrediario(c)
+  const atrasadas = abertas.filter(p => p.data_vencimento < hoje)
+  const base = {
+    proximaParcela: abertas[0] ?? null,
+    saldo,
+    valorAtrasado: round2(atrasadas.reduce((s, p) => s + saldoParcela(p), 0)),
+    parcelasAtrasadas: atrasadas.length,
+    maiorAtrasoDias: atrasadas.length
+      ? Math.max(...atrasadas.map(p => diasEntre(p.data_vencimento, hoje)))
+      : 0,
+  }
+  if (saldo <= 0.005 || abertas.length === 0) return { ...base, urgencia: 'quitado' }
+  if (atrasadas.length > 0) return { ...base, urgencia: 'atrasado' }
+  const proxima = abertas[0].data_vencimento
+  if (proxima === hoje) return { ...base, urgencia: 'hoje' }
+  if (proxima <= somarDias(hoje, 7)) return { ...base, urgencia: 'semana' }
+  return { ...base, urgencia: 'depois' }
+}
+
+const brl = (v: number) =>
+  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v)
+
+const dataBR = (d: string) => {
+  const [y, m, dia] = d.slice(0, 10).split('-')
+  return `${dia}/${m}/${y}`
+}
+
+/* Recibo pronto pra mandar no WhatsApp depois de receber: valor, forma,
+   data em que o cliente pagou de verdade e quanto ainda falta (ou que
+   quitou). Curto e no tom da loja, sem cara de sistema. */
+export function textoReciboCrediario(dados: {
+  nomeLoja?: string | null
+  clienteNome: string
+  valorRecebido: number
+  forma: string
+  dataPagamento: string
+  saldoRestante: number
+  proximoVencimento?: string | null
+}): string {
+  const primeiroNome = dados.clienteNome.trim().split(/\s+/)[0] || dados.clienteNome
+  const linhas = [
+    `Recibo${dados.nomeLoja ? ` — ${dados.nomeLoja}` : ''} 🧾`,
+    '',
+    `Oi, ${primeiroNome}! Recebemos ${brl(dados.valorRecebido)} no ${rotuloForma(dados.forma).toLowerCase()}, pago em ${dataBR(dados.dataPagamento)}.`,
+  ]
+  if (dados.saldoRestante <= 0.005) {
+    linhas.push('Seu crediário ficou quitado. Obrigado pela preferência! 🙏')
+  } else {
+    linhas.push(`Ainda faltam ${brl(dados.saldoRestante)} no seu crediário${dados.proximoVencimento ? `, próximo vencimento em ${dataBR(dados.proximoVencimento)}` : ''}.`)
+    linhas.push('Obrigado! 🙏')
+  }
+  return linhas.join('\n')
+}
+
+/* Telefone do cadastro -> número do WhatsApp (só dígitos, com 55). */
+export function telefoneWhatsApp(telefone: string | null | undefined): string | null {
+  const digitos = (telefone ?? '').replace(/\D/g, '')
+  if (digitos.length === 10 || digitos.length === 11) return `55${digitos}`
+  if ((digitos.length === 12 || digitos.length === 13) && digitos.startsWith('55')) return digitos
+  return null
+}
