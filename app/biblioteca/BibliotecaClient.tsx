@@ -15,6 +15,10 @@ type BibliotecaFoto = {
   marca: string | null
   estoque_ids: string[]
   created_at: string
+  status_foto?: string | null
+  url_original?: string | null
+  storage_path_original?: string | null
+  melhorada_em?: string | null
 }
 
 type EstoqueItem = {
@@ -228,14 +232,25 @@ export default function BibliotecaClient({
       const { data: { publicUrl } } = supabase.storage.from('biblioteca').getPublicUrl(uploadData.path)
 
       const modelo = extractModelo(selectedProduct.nome)
-      const { data, error } = await supabase.from('biblioteca_fotos').insert({
+      const base = {
         user_id: user.id,
         url: publicUrl,
         storage_path: uploadData.path,
         modelo,
         marca: selectedProduct.marca,
         estoque_ids: variants.map(v => v.id),
+      }
+      /* Foto nova nasce aguardando melhoria da Muse, com a original
+         guardada. Se a migration ainda não entrou no banco (preview
+         compartilha o banco de produção), salva do jeito antigo. */
+      let { data, error } = await supabase.from('biblioteca_fotos').insert({
+        ...base, status_foto: 'pendente',
+        url_original: publicUrl, storage_path_original: uploadData.path,
       }).select()
+      if (error) {
+        const retry = await supabase.from('biblioteca_fotos').insert(base).select()
+        data = retry.data; error = retry.error
+      }
 
       if (error) { showToast(error.message, 'error'); setSaving(false); return }
       if (data?.[0]) setFotos(fs => [data[0], ...fs])
@@ -249,8 +264,21 @@ export default function BibliotecaClient({
 
   /* ── Delete ── */
 
+  async function handleUsarOriginal(foto: BibliotecaFoto) {
+    if (!foto.url_original || !foto.storage_path_original) return
+    const { error } = await supabase.from('biblioteca_fotos')
+      .update({ url: foto.url_original, storage_path: foto.storage_path_original, status_foto: 'pronta' })
+      .eq('id', foto.id)
+    if (error) { showToast(error.message, 'error'); return }
+    const atualizada = { ...foto, url: foto.url_original, storage_path: foto.storage_path_original, status_foto: 'pronta' }
+    setFotos(fs => fs.map(f => f.id === foto.id ? atualizada : f))
+    setViewFoto(atualizada)
+    showToast('Voltou pra foto original.')
+  }
+
   async function handleDelete(foto: BibliotecaFoto) {
-    await supabase.storage.from('biblioteca').remove([foto.storage_path])
+    const paths = [foto.storage_path, foto.storage_path_original].filter((p): p is string => !!p)
+    await supabase.storage.from('biblioteca').remove([...new Set(paths)])
     await supabase.from('biblioteca_fotos').delete().eq('id', foto.id)
     setFotos(fs => fs.filter(f => f.id !== foto.id))
     setViewFoto(null)
@@ -389,6 +417,16 @@ export default function BibliotecaClient({
                         {foto.estoque_ids.length}
                       </div>
                     )}
+                    {foto.status_foto === 'pendente' && (
+                      <div className="absolute bottom-2 left-2 bg-[#C79A54] text-black text-[10px] font-bold px-2 py-0.5 rounded-full">
+                        melhorando…
+                      </div>
+                    )}
+                    {foto.status_foto === 'erro' && (
+                      <div className="absolute bottom-2 left-2 bg-red-500/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                        melhoria falhou
+                      </div>
+                    )}
                   </div>
                   <p className="font-semibold text-sm text-white truncate">{foto.modelo}</p>
                   {foto.marca && <p className="text-xs text-zinc-500 mb-1.5">{foto.marca}</p>}
@@ -444,6 +482,17 @@ export default function BibliotecaClient({
                 </div>
               )}
               <p className="text-xs text-zinc-600 mt-3">{viewFoto.estoque_ids.length} produto(s) vinculado(s)</p>
+              {viewFoto.status_foto === 'pendente' && (
+                <p className="text-xs text-[#E0B36A] mt-2">Foto aguardando melhoria da Muse…</p>
+              )}
+              {viewFoto.url_original && viewFoto.url !== viewFoto.url_original && (
+                <button
+                  onClick={() => handleUsarOriginal(viewFoto)}
+                  className="mt-3 text-sm font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg px-4 py-2 transition cursor-pointer"
+                >
+                  Usar foto original
+                </button>
+              )}
             </div>
           </div>
         </div>

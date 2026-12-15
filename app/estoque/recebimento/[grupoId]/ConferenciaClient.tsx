@@ -217,13 +217,26 @@ export default function ConferenciaClient({
       const existing = fotos[m.key]?.fotoId ?? null
       let fotoId = existing
       if (existing) {
-        const { error } = await supabase.from('biblioteca_fotos')
-          .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds }).eq('id', existing)
+        /* Foto nova/trocada aguarda melhoria da Muse; sem a migration
+           no banco, salva do jeito antigo. */
+        const melhoria = { status_foto: 'pendente', url_original: publicUrl, storage_path_original: path, melhorada_em: null }
+        let { error } = await supabase.from('biblioteca_fotos')
+          .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds, ...melhoria }).eq('id', existing)
+        if (error) {
+          const retry = await supabase.from('biblioteca_fotos')
+            .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds }).eq('id', existing)
+          error = retry.error
+        }
         if (error) throw new Error(error.message)
       } else {
-        const { data: novo, error } = await supabase.from('biblioteca_fotos').insert({
-          user_id: user.id, url: publicUrl, storage_path: path, modelo, marca: m.marca, estoque_ids: variantIds,
-        }).select('id').maybeSingle()
+        const base = { user_id: user.id, url: publicUrl, storage_path: path, modelo, marca: m.marca, estoque_ids: variantIds }
+        const melhoria = { status_foto: 'pendente', url_original: publicUrl, storage_path_original: path }
+        let { data: novo, error } = await supabase.from('biblioteca_fotos')
+          .insert({ ...base, ...melhoria }).select('id').maybeSingle()
+        if (error) {
+          const retry = await supabase.from('biblioteca_fotos').insert(base).select('id').maybeSingle()
+          novo = retry.data; error = retry.error
+        }
         if (error) throw new Error(error.message)
         fotoId = novo?.id ?? null
       }

@@ -358,3 +358,110 @@ export async function confirmarRascunho(ctx: ContextoAgente, id: string) {
     ok: true, repetido, venda_id: vendaId, resumo: rascunho.resumo, resultado,
   })
 }
+
+/* ── Foto melhorada pela Muse ────────────────────────────────
+   A foto nova nasce 'pendente' com a original guardada; o agente
+   lista pendentes da própria loja, devolve a tratada (original
+   nunca é apagada) ou marca erro. Sem a migration
+   20261215000001 no banco, responde 503 honesto. */
+
+const MIGRACAO_FOTO = 'Foto melhorada ainda não ativada no banco: aplique a migration 20261215000001_foto_melhorada.sql no Supabase.'
+const COLUNAS_FOTO = 'id, url, storage_path, modelo, marca, estoque_ids, status_foto, url_original, storage_path_original, melhorada_em, created_at'
+const MAX_FOTO_BYTES = 8 * 1024 * 1024
+
+function fotoSemMigration(erro: { message: string } | null): boolean {
+  return !!erro && /(status_foto|url_original|storage_path_original|melhorada_em)/.test(erro.message)
+    && /(does not exist|schema cache|column)/.test(erro.message)
+}
+
+export async function listarFotosPendentes(ctx: ContextoAgente) {
+  const { data, error } = await ctx.admin.from('biblioteca_fotos')
+    .select(COLUNAS_FOTO)
+    .eq('user_id', ctx.userId).eq('status_foto', 'pendente')
+    .order('created_at', { ascending: true }).limit(50)
+  if (error) {
+    return NextResponse.json(
+      { ok: false, erro: fotoSemMigration(error) ? MIGRACAO_FOTO : error.message },
+      { status: fotoSemMigration(error) ? 503 : 500 },
+    )
+  }
+  return NextResponse.json({ ok: true, fotos: data ?? [] })
+}
+
+async function fotoDaLoja(ctx: ContextoAgente, id: string) {
+  const { data, error } = await ctx.admin.from('biblioteca_fotos')
+    .select(COLUNAS_FOTO).eq('user_id', ctx.userId).eq('id', id).maybeSingle()
+  return { foto: data, error }
+}
+
+export async function salvarFotoMelhorada(ctx: ContextoAgente, id: string, req: NextRequest) {
+  const { foto, error: erroLeitura } = await fotoDaLoja(ctx, id)
+  if (erroLeitura) {
+    return NextResponse.json(
+      { ok: false, erro: fotoSemMigration(erroLeitura) ? MIGRACAO_FOTO : erroLeitura.message },
+      { status: fotoSemMigration(erroLeitura) ? 503 : 500 },
+    )
+  }
+  if (!foto) return NextResponse.json({ ok: false, erro: 'Foto não encontrada nesta loja.' }, { status: 404 })
+
+  let bytes: Buffer
+  let contentType = 'image/jpeg'
+  const tipo = req.headers.get('content-type') ?? ''
+  if (tipo.includes('multipart/form-data')) {
+    const form = await req.formData().catch(() => null)
+    const arquivo = form?.get('foto')
+    if (!(arquivo instanceof File)) {
+      return NextResponse.json({ ok: false, erro: 'Envie a imagem no campo "foto".' }, { status: 422 })
+    }
+    contentType = arquivo.type || contentType
+    bytes = Buffer.from(await arquivo.arrayBuffer())
+  } else {
+    const corpo = await req.json().catch(() => null) as { foto_base64?: string; content_type?: string } | null
+    if (!corpo?.foto_base64) {
+      return NextResponse.json({ ok: false, erro: 'Envie multipart com campo "foto" ou JSON com "foto_base64".' }, { status: 422 })
+    }
+    contentType = corpo.content_type || contentType
+    bytes = Buffer.from(corpo.foto_base64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+  }
+  if (!/^image\/(jpeg|png|webp)$/.test(contentType)) {
+    return NextResponse.json({ ok: false, erro: 'Formato não aceito: envie JPEG, PNG ou WebP.' }, { status: 422 })
+  }
+  if (bytes.length === 0 || bytes.length > MAX_FOTO_BYTES) {
+    return NextResponse.json({ ok: false, erro: 'Imagem vazia ou maior que 8 MB.' }, { status: 422 })
+  }
+
+  const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg'
+  const path = `${ctx.userId}/melhorada-${id}-${Date.now()}.${ext}`
+  const { error: erroUpload } = await ctx.admin.storage.from('biblioteca')
+    .upload(path, bytes, { contentType })
+  if (erroUpload) return NextResponse.json({ ok: false, erro: erroUpload.message }, { status: 500 })
+  const { data: { publicUrl } } = ctx.admin.storage.from('biblioteca').getPublicUrl(path)
+
+  const { data, error } = await ctx.admin.from('biblioteca_fotos').update({
+    url: publicUrl,
+    storage_path: path,
+    url_original: foto.url_original ?? foto.url,
+    storage_path_original: foto.storage_path_original ?? foto.storage_path,
+    status_foto: 'pronta',
+    melhorada_em: new Date().toISOString(),
+  }).eq('user_id', ctx.userId).eq('id', id).select(COLUNAS_FOTO).single()
+  if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
+  await auditar(ctx, 'foto_melhorada', null, null, { foto_id: id, modelo: foto.modelo })
+  return NextResponse.json({ ok: true, foto: data })
+}
+
+export async function marcarFotoErro(ctx: ContextoAgente, id: string, motivo: string) {
+  const { foto, error: erroLeitura } = await fotoDaLoja(ctx, id)
+  if (erroLeitura) {
+    return NextResponse.json(
+      { ok: false, erro: fotoSemMigration(erroLeitura) ? MIGRACAO_FOTO : erroLeitura.message },
+      { status: fotoSemMigration(erroLeitura) ? 503 : 500 },
+    )
+  }
+  if (!foto) return NextResponse.json({ ok: false, erro: 'Foto não encontrada nesta loja.' }, { status: 404 })
+  const { error } = await ctx.admin.from('biblioteca_fotos')
+    .update({ status_foto: 'erro' }).eq('user_id', ctx.userId).eq('id', id)
+  if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
+  await auditar(ctx, 'foto_melhoria_erro', null, null, { foto_id: id, motivo: motivo.slice(0, 500) })
+  return NextResponse.json({ ok: true, foto_id: id, status_foto: 'erro' })
+}
