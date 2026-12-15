@@ -322,7 +322,7 @@ export default function EstoqueFormPage({
       if (erroSemColunaReferencias(error)) {
         ;({ data, error } = await consulta('id, url, storage_path'))
       }
-      const foto = data?.[0] as {
+      const foto = data?.[0] as unknown as {
         id: string; url: string; storage_path: string; fotos_referencia?: unknown
       } | undefined
       if (foto) {
@@ -522,7 +522,7 @@ export default function EstoqueFormPage({
         if (erroSemColunaReferencias(erroLeitura) || (erroLeitura && /storage_path_original/.test(erroLeitura.message))) {
           ;({ data: f } = await consulta('estoque_ids, storage_path'))
         }
-        const foto = f as {
+        const foto = f as unknown as {
           estoque_ids?: string[]; storage_path?: string
           storage_path_original?: string | null; fotos_referencia?: unknown
         } | null

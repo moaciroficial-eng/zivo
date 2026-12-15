@@ -200,7 +200,7 @@ export default function ConferenciaClient({
         ;({ data, error } = await consulta('id, url, estoque_ids'))
       }
       if (cancelled || !data) return
-      const linhas = data as {
+      const linhas = data as unknown as {
         id: string; url: string; estoque_ids: string[]; fotos_referencia?: unknown
       }[]
       setFotos(prev => {
