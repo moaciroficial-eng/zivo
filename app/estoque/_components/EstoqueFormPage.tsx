@@ -25,6 +25,12 @@ function applyParamsToForm(base: FormState, sp: Record<string, string | undefine
 }
 import { createClient } from '@/lib/supabase/client'
 import type { Produto, TamanhoQtd } from '../types'
+import FotosReferenciaPicker from '@/app/components/FotosReferenciaPicker'
+import {
+  erroSemColunaReferencias, mesclarReferencias, parseReferencias,
+  removerArquivosReferencia, subirReferencias,
+  type FotoReferencia, type PapelReferencia, type ReferenciaPendente,
+} from '@/lib/fotos-referencia'
 
 /* ── Types ── */
 
@@ -239,6 +245,10 @@ export default function EstoqueFormPage({
   const [confirmUI, pedirConfirm] = useConfirm()
   /* Produto novo ainda não tem id: a foto capturada fica aqui e sobe ao salvar */
   const [pendingFoto, setPendingFoto] = useState<File | null>(null)
+  /* Até 2 fotos de referência (detalhes/tecido) pra Muse montar a
+     foto final: as escolhidas na tela e as já salvas na foto. */
+  const [referenciasPendentes, setReferenciasPendentes] = useState<ReferenciaPendente[]>([])
+  const [referenciasSalvas, setReferenciasSalvas] = useState<FotoReferencia[]>([])
   /* Detecção de duplicado: se o produto já existe no estoque, em vez de
      criar outro, some o tamanho novo no que já tem. */
   const [existente, setExistente] = useState<{ id: string; nome: string; tamanhos: TamanhoQtd[] } | null>(null)
@@ -302,18 +312,26 @@ export default function EstoqueFormPage({
 
   useEffect(() => {
     if (!produto) return
-    supabase
-      .from('biblioteca_fotos')
-      .select('id, url, storage_path')
-      .contains('estoque_ids', [produto.id])
-      .limit(1)
-      .then(({ data }) => {
-        if (data?.[0]) {
-          setFotoUrl(data[0].url)
-          setFotoId(data[0].id)
-          setFotoStoragePath(data[0].storage_path)
-        }
-      })
+    ;(async () => {
+      const consulta = (colunas: string) => supabase
+        .from('biblioteca_fotos')
+        .select(colunas)
+        .contains('estoque_ids', [produto.id])
+        .limit(1)
+      let { data, error } = await consulta('id, url, storage_path, fotos_referencia')
+      if (erroSemColunaReferencias(error)) {
+        ;({ data, error } = await consulta('id, url, storage_path'))
+      }
+      const foto = data?.[0] as {
+        id: string; url: string; storage_path: string; fotos_referencia?: unknown
+      } | undefined
+      if (foto) {
+        setFotoUrl(foto.url)
+        setFotoId(foto.id)
+        setFotoStoragePath(foto.storage_path)
+        setReferenciasSalvas(parseReferencias(foto.fotos_referencia))
+      }
+    })()
   }, [produto?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /* Sobe a foto pro storage e vincula ao produto (e às variações do modelo).
@@ -330,6 +348,13 @@ export default function EstoqueFormPage({
     if (uploadError) throw new Error(uploadError.message)
 
     const { data: { publicUrl } } = supabase.storage.from('biblioteca').getPublicUrl(uploadData.path)
+
+    /* Fotos extras escolhidas na tela sobem junto; as já salvas da
+       mesma peça continuam valendo (a nova ganha do mesmo papel). */
+    const novasReferencias = await subirReferencias(
+      supabase, user.id, referenciasPendentes, compressImageLocal,
+    )
+    const { finais: referencias, substituidas } = mesclarReferencias(referenciasSalvas, novasReferencias)
 
     const modelo = extractModeloLocal(prodNome)
     /* Vincula só às variações do MESMO modelo + MESMA marca + MESMA cor —
@@ -353,9 +378,17 @@ export default function EstoqueFormPage({
        original guardada. Sem a migration no banco (preview compartilha
        produção), cai pro salvamento antigo sem quebrar. */
     const melhoria = { status_foto: 'pendente', url_original: publicUrl, storage_path_original: path, melhorada_em: null }
+    let referenciasGuardadas = true
     if (fotoId) {
       let { error } = await supabase.from('biblioteca_fotos')
-        .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds, ...melhoria }).eq('id', fotoId)
+        .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds, ...melhoria, fotos_referencia: referencias }).eq('id', fotoId)
+      if (erroSemColunaReferencias(error)) {
+        referenciasGuardadas = false
+        await removerArquivosReferencia(supabase, novasReferencias)
+        const retry = await supabase.from('biblioteca_fotos')
+          .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds, ...melhoria }).eq('id', fotoId)
+        error = retry.error
+      }
       if (error) {
         const retry = await supabase.from('biblioteca_fotos')
           .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds }).eq('id', fotoId)
@@ -365,7 +398,14 @@ export default function EstoqueFormPage({
     } else {
       const base = { user_id: user.id, url: publicUrl, storage_path: path, modelo, marca: prodMarca, estoque_ids: variantIds }
       let { data: newFoto, error } = await supabase.from('biblioteca_fotos')
-        .insert({ ...base, ...melhoria }).select('id').maybeSingle()
+        .insert({ ...base, ...melhoria, fotos_referencia: referencias }).select('id').maybeSingle()
+      if (erroSemColunaReferencias(error)) {
+        referenciasGuardadas = false
+        await removerArquivosReferencia(supabase, novasReferencias)
+        const retry = await supabase.from('biblioteca_fotos')
+          .insert({ ...base, ...melhoria }).select('id').maybeSingle()
+        newFoto = retry.data; error = retry.error
+      }
       if (error) {
         const retry = await supabase.from('biblioteca_fotos').insert(base).select('id').maybeSingle()
         newFoto = retry.data; error = retry.error
@@ -373,9 +413,64 @@ export default function EstoqueFormPage({
       if (error) throw new Error(error.message)
       if (newFoto) setFotoId(newFoto.id)
     }
+    if (referenciasGuardadas) {
+      await removerArquivosReferencia(supabase, substituidas)
+      setReferenciasSalvas(referencias)
+    }
+    referenciasPendentes.forEach(r => URL.revokeObjectURL(r.preview))
+    setReferenciasPendentes([])
     setFotoUrl(publicUrl)
     setFotoStoragePath(path)
-    return variantIds.length
+    return { n: variantIds.length, referencias: referenciasGuardadas ? referencias.length : 0, referenciasGuardadas }
+  }
+
+  /* Foto extra escolhida com a principal já salva: sobe na hora, liga
+     à mesma foto e devolve pra fila de melhoria da Muse (se já tinha
+     sido melhorada, refaz com a referência nova). Sem foto principal
+     ainda, fica aguardando e sobe junto com ela. */
+  async function handleReferenciasChange(novas: ReferenciaPendente[]) {
+    const adicionou = novas.some(n => !referenciasPendentes.some(a => a.papel === n.papel && a.file === n.file))
+    setReferenciasPendentes(novas)
+    if (!adicionou || !produto || !fotoId) return
+    setPhotoLoading(true)
+    try {
+      const subidas = await subirReferencias(supabase, user.id, novas, compressImageLocal)
+      const { finais, substituidas } = mesclarReferencias(referenciasSalvas, subidas)
+      const { error } = await supabase.from('biblioteca_fotos')
+        .update({ fotos_referencia: finais, status_foto: 'pendente', melhorada_em: null })
+        .eq('id', fotoId)
+      if (erroSemColunaReferencias(error)) {
+        await removerArquivosReferencia(supabase, subidas)
+        novas.forEach(r => URL.revokeObjectURL(r.preview))
+        setReferenciasPendentes([])
+        showToast('Fotos de referência ainda não estão ativadas no banco.', 'error')
+        setPhotoLoading(false)
+        return
+      }
+      if (error) throw new Error(error.message)
+      await removerArquivosReferencia(supabase, substituidas)
+      setReferenciasSalvas(finais)
+      novas.forEach(r => URL.revokeObjectURL(r.preview))
+      setReferenciasPendentes([])
+      showToast('Referência salva — foto na fila de melhoria da Muse 📸')
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : 'Erro ao salvar foto de referência', 'error')
+    }
+    setPhotoLoading(false)
+  }
+
+  async function removerReferenciaSalva(papel: PapelReferencia) {
+    const alvo = referenciasSalvas.find(r => r.papel === papel)
+    if (!alvo) return
+    if (fotoId) {
+      const restantes = referenciasSalvas.filter(r => r.papel !== papel)
+      const { error } = await supabase.from('biblioteca_fotos')
+        .update({ fotos_referencia: restantes }).eq('id', fotoId)
+      if (error) { showToast(error.message, 'error'); return }
+    }
+    await removerArquivosReferencia(supabase, [alvo])
+    setReferenciasSalvas(rs => rs.filter(r => r.papel !== papel))
+    showToast('Foto de referência removida')
   }
 
   async function handlePhotoUpload(file: File) {
@@ -388,8 +483,14 @@ export default function EstoqueFormPage({
     }
     setPhotoLoading(true)
     try {
-      const n = await uploadFotoParaProduto(file, produto.id, produto.nome, produto.marca, produto.cor ?? null)
-      showToast(`Foto vinculada a ${n} produto(s)!`)
+      const r = await uploadFotoParaProduto(file, produto.id, produto.nome, produto.marca, produto.cor ?? null)
+      if (!r.referenciasGuardadas && referenciasPendentes.length > 0) {
+        showToast('Foto salva, mas as fotos de referência ainda não estão ativadas no banco.', 'error')
+      } else {
+        showToast(r.referencias > 0
+          ? `Foto + ${r.referencias} referência(s) vinculadas a ${r.n} produto(s)!`
+          : `Foto vinculada a ${r.n} produto(s)!`)
+      }
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : 'Erro ao salvar foto', 'error')
     }
@@ -405,21 +506,41 @@ export default function EstoqueFormPage({
     if (!produto || !fotoId) {
       setPendingFoto(null)
       setFotoUrl(null)
+      referenciasPendentes.forEach(r => URL.revokeObjectURL(r.preview))
+      setReferenciasPendentes([])
+      setReferenciasSalvas([])
       return
     }
     pedirConfirm('Remover a foto deste produto?', async () => {
       setPhotoLoading(true)
       try {
-        const { data: f } = await supabase
-          .from('biblioteca_fotos').select('estoque_ids, storage_path').eq('id', fotoId).maybeSingle()
-        const restantes = ((f?.estoque_ids as string[]) ?? []).filter(id => id !== produto.id)
+        const consulta = (colunas: string) => supabase
+          .from('biblioteca_fotos').select(colunas).eq('id', fotoId).maybeSingle()
+        let { data: f, error: erroLeitura } = await consulta(
+          'estoque_ids, storage_path, storage_path_original, fotos_referencia',
+        )
+        if (erroSemColunaReferencias(erroLeitura) || (erroLeitura && /storage_path_original/.test(erroLeitura.message))) {
+          ;({ data: f } = await consulta('estoque_ids, storage_path'))
+        }
+        const foto = f as {
+          estoque_ids?: string[]; storage_path?: string
+          storage_path_original?: string | null; fotos_referencia?: unknown
+        } | null
+        const restantes = (foto?.estoque_ids ?? []).filter(id => id !== produto.id)
         if (restantes.length === 0) {
-          if (f?.storage_path) await supabase.storage.from('biblioteca').remove([f.storage_path])
+          const paths = [
+            foto?.storage_path,
+            foto?.storage_path_original,
+            ...parseReferencias(foto?.fotos_referencia).map(r => r.storage_path),
+          ].filter((path): path is string => !!path)
+          if (paths.length > 0) await supabase.storage.from('biblioteca').remove([...new Set(paths)])
           await supabase.from('biblioteca_fotos').delete().eq('id', fotoId)
         } else {
           await supabase.from('biblioteca_fotos').update({ estoque_ids: restantes }).eq('id', fotoId)
         }
         setFotoUrl(null); setFotoId(null); setFotoStoragePath(null); setPendingFoto(null)
+        referenciasPendentes.forEach(r => URL.revokeObjectURL(r.preview))
+        setReferenciasPendentes([]); setReferenciasSalvas([])
         showToast('Foto removida')
       } catch (e: unknown) {
         showToast(e instanceof Error ? e.message : 'Erro ao remover foto', 'error')
@@ -581,6 +702,10 @@ export default function EstoqueFormPage({
 
   async function handleSave() {
     if (!form.nome.trim()) { setFormError('Nome é obrigatório.'); return }
+    if (!produto && !pendingFoto && referenciasPendentes.length > 0) {
+      setFormError('As fotos de referência acompanham a foto principal — adicione a foto principal do produto.')
+      return
+    }
     if (!form.categoria)   { setFormError('Selecione uma categoria.'); return }
     setSaving(true); setFormError('')
 
@@ -651,7 +776,12 @@ export default function EstoqueFormPage({
     /* Sobe a foto capturada no cadastro novo, já com o id do produto */
     if (pendingFoto && prodId) {
       try {
-        await uploadFotoParaProduto(pendingFoto, prodId, alvoNome, payload.marca, payload.cor ?? null)
+        const r = await uploadFotoParaProduto(pendingFoto, prodId, alvoNome, payload.marca, payload.cor ?? null)
+        if (!r.referenciasGuardadas && referenciasPendentes.length > 0) {
+          setFormError('Produto e foto salvos, mas as fotos de referência ainda não estão ativadas no banco.')
+          setSaving(false)
+          return
+        }
       } catch (e) {
         /* produto já foi salvo — mostra o erro da foto em vez de sumir com ele */
         setFormError(`Produto salvo, mas a foto falhou: ${e instanceof Error ? e.message : 'erro'}`)
@@ -765,6 +895,13 @@ export default function EstoqueFormPage({
                 </div>
               )}
               {!fotoUrl && <p className="text-xs text-zinc-600 text-center">Vinculada automaticamente a todas as variações do modelo</p>}
+              <FotosReferenciaPicker
+                pendentes={referenciasPendentes}
+                salvas={referenciasSalvas}
+                onChange={handleReferenciasChange}
+                onRemoverSalva={removerReferenciaSalva}
+                disabled={photoLoading}
+              />
             </div>
 
           {/* Produto já existe no estoque → some o tamanho em vez de duplicar */}

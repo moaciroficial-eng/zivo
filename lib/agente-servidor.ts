@@ -22,6 +22,7 @@ import {
   totalItens, validarEntradaRascunho,
   type ItemRascunho, type RascunhoEntrada, type RascunhoNormalizado,
 } from '@/lib/agente-vendas'
+import { erroSemColunaReferencias, parseReferencias } from '@/lib/fotos-referencia'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = any
@@ -363,10 +364,16 @@ export async function confirmarRascunho(ctx: ContextoAgente, id: string) {
    A foto nova nasce 'pendente' com a original guardada; o agente
    lista pendentes da própria loja, devolve a tratada (original
    nunca é apagada) ou marca erro. Sem a migration
-   20261215000001 no banco, responde 503 honesto. */
+   20261215000001 no banco, responde 503 honesto.
+   Junto da principal podem vir até 2 fotos de referência
+   (detalhes/tecido, migration 20261215000002) pra montar a imagem
+   final mais real; elas nunca entram sozinhas na fila. Sem essa
+   migration, a lista degrada pra fotos_referencia = [] e avisa
+   em referencias_ativadas = false, sem quebrar a fila. */
 
 const MIGRACAO_FOTO = 'Foto melhorada ainda não ativada no banco: aplique a migration 20261215000001_foto_melhorada.sql no Supabase.'
 const COLUNAS_FOTO = 'id, url, storage_path, modelo, marca, estoque_ids, status_foto, url_original, storage_path_original, melhorada_em, created_at'
+const COLUNAS_FOTO_REF = `${COLUNAS_FOTO}, fotos_referencia`
 const MAX_FOTO_BYTES = 8 * 1024 * 1024
 
 function fotoSemMigration(erro: { message: string } | null): boolean {
@@ -375,22 +382,36 @@ function fotoSemMigration(erro: { message: string } | null): boolean {
 }
 
 export async function listarFotosPendentes(ctx: ContextoAgente) {
-  const { data, error } = await ctx.admin.from('biblioteca_fotos')
-    .select(COLUNAS_FOTO)
+  const consulta = (colunas: string) => ctx.admin.from('biblioteca_fotos')
+    .select(colunas)
     .eq('user_id', ctx.userId).eq('status_foto', 'pendente')
     .order('created_at', { ascending: true }).limit(50)
+  let { data, error } = await consulta(COLUNAS_FOTO_REF)
+  let referenciasAtivadas = true
+  if (erroSemColunaReferencias(error)) {
+    referenciasAtivadas = false
+    ;({ data, error } = await consulta(COLUNAS_FOTO))
+  }
   if (error) {
     return NextResponse.json(
       { ok: false, erro: fotoSemMigration(error) ? MIGRACAO_FOTO : error.message },
       { status: fotoSemMigration(error) ? 503 : 500 },
     )
   }
-  return NextResponse.json({ ok: true, fotos: data ?? [] })
+  const fotos = (data ?? []).map((f: Record<string, unknown>) => ({
+    ...f,
+    fotos_referencia: parseReferencias(f.fotos_referencia),
+  }))
+  return NextResponse.json({ ok: true, fotos, referencias_ativadas: referenciasAtivadas })
 }
 
 async function fotoDaLoja(ctx: ContextoAgente, id: string) {
-  const { data, error } = await ctx.admin.from('biblioteca_fotos')
-    .select(COLUNAS_FOTO).eq('user_id', ctx.userId).eq('id', id).maybeSingle()
+  const consulta = (colunas: string) => ctx.admin.from('biblioteca_fotos')
+    .select(colunas).eq('user_id', ctx.userId).eq('id', id).maybeSingle()
+  let { data, error } = await consulta(COLUNAS_FOTO_REF)
+  if (erroSemColunaReferencias(error)) {
+    ;({ data, error } = await consulta(COLUNAS_FOTO))
+  }
   return { foto: data, error }
 }
 
@@ -446,8 +467,11 @@ export async function salvarFotoMelhorada(ctx: ContextoAgente, id: string, req: 
     melhorada_em: new Date().toISOString(),
   }).eq('user_id', ctx.userId).eq('id', id).select(COLUNAS_FOTO).single()
   if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
-  await auditar(ctx, 'foto_melhorada', null, null, { foto_id: id, modelo: foto.modelo })
-  return NextResponse.json({ ok: true, foto: data })
+  const referencias = parseReferencias(foto.fotos_referencia)
+  await auditar(ctx, 'foto_melhorada', null, null, {
+    foto_id: id, modelo: foto.modelo, referencias: referencias.map(r => r.papel),
+  })
+  return NextResponse.json({ ok: true, foto: { ...data, fotos_referencia: referencias } })
 }
 
 export async function marcarFotoErro(ctx: ContextoAgente, id: string, motivo: string) {
