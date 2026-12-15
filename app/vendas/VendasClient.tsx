@@ -5,6 +5,15 @@ import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import BarcodeScanner, { type ScanLabelResult } from '@/app/components/BarcodeScanner'
 import NfeModal from './NfeModal'
+import {
+  alertasNovoCrediario, hojeLoja, limiteCrediario, montarParcelasCrediario,
+  pagoParcela, saldoCrediario, saldoParcela, scorePagador, totalAReceber as somaAReceber,
+  type CrediarioResumo,
+} from '@/lib/crediario'
+import {
+  HistoricoPagamentos, MSG_MIGRATION_PENDENTE, ReceberParcelaForm, ScorePagadorBloco,
+  erroMigrationPendente, type PagamentoLivro,
+} from '@/app/components/crediario/CrediarioUI'
 
 /* ── Types ─────────────────────────────────────────────────── */
 
@@ -111,6 +120,7 @@ type Parcela = {
   crediario_id: string
   numero: number
   valor: number
+  valor_pago?: number | null
   data_vencimento: string
   pago: boolean
   data_pagamento: string | null
@@ -125,13 +135,14 @@ type CrediarioItem = {
   valor_entrada: number
   num_parcelas: number
   status: 'aberto' | 'quitado'
+  forma_entrada?: string | null
   created_at: string
   parcelas_crediario: Parcela[]
 }
 
 /* ── Constants ──────────────────────────────────────────────── */
 
-const TODAY = new Date().toISOString().split('T')[0]
+const TODAY = hojeLoja() // fuso da loja, não UTC (à noite o UTC já é amanhã)
 
 const METODO_LABEL: Record<string, string> = {
   pix: 'Pix', dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito', crediario: 'Crediário', outros: 'Outros',
@@ -590,6 +601,8 @@ export default function VendasClient({
   modo = 'dono',
   fiscalAtivo = false,
   notasFiscais = {},
+  initialPagamentosCrediario = [],
+  entradaFormaPorVenda = {},
 }: {
   user: { id: string; email: string }
   initialVendas: Venda[]
@@ -598,6 +611,8 @@ export default function VendasClient({
   caixaAtual: Caixa | null
   historicoCaixas: Caixa[]
   initialCrediarios: CrediarioItem[]
+  initialPagamentosCrediario?: PagamentoLivro[]
+  entradaFormaPorVenda?: Record<string, string>
   marcaPorCliente?: Record<string, string>
   origemLeadPorCliente?: Record<string, string>
   fotoMap?: Record<string, string>
@@ -677,8 +692,17 @@ export default function VendasClient({
   const [crediarios, setCrediarios] = useState<CrediarioItem[]>(initialCrediarios)
   const [showCrediarioSection, setShowCrediarioSection] = useState(false)
   const [crEntrada, setCrEntrada] = useState('')
+  const [crFormaEntrada, setCrFormaEntrada] = useState('pix')
   const [crParcelas, setCrParcelas] = useState<number | null>(null)
   const [crDataPrimeira, setCrDataPrimeira] = useState('')
+  const [pagamentosCrediario, setPagamentosCrediario] = useState<PagamentoLivro[]>(initialPagamentosCrediario)
+  /* Histórico completo do cliente selecionado (inclui quitados) pro
+     score/limite na hora de vender no crediário */
+  const [scoreCliente, setScoreCliente] = useState<{
+    clienteId: string
+    crediarios: CrediarioResumo[]
+    limiteManual: number | null
+  } | null>(null)
   /* HAVER (crédito do cliente): sobra do troco que fica guardada,
      e uso desse saldo numa compra seguinte */
   const [saldosHaver, setSaldosHaver] = useState<Record<string, number>>(
@@ -691,7 +715,6 @@ export default function VendasClient({
   const [obsCliente, setObsCliente] = useState('')
   const [obsOverrides, setObsOverrides] = useState<Record<string, string>>({})
   const [pagandoParcela, setPagandoParcela] = useState<{ crediarioId: string; parcelaId: string } | null>(null)
-  const [valorPagarParcela, setValorPagarParcela] = useState('')   // valor que o cliente vai pagar (editável)
   const [clienteDependentes, setClienteDependentes] = useState<ClienteDependente[]>([])
   const [selectedDepId, setSelectedDepId] = useState<string>('')
 
@@ -713,6 +736,26 @@ export default function VendasClient({
     setClienteDependentes(c.dependentes ?? [])
     setSelectedDepId('')
     setObsCliente(obsOverrides[c.id] ?? c.observacoes ?? '')
+    carregarScoreCliente(c.id)
+  }
+
+  /* Crediários do cliente (abertos e quitados) + limite manual, pro
+     score aparecer antes de liberar fiado. Limite manual vem em
+     consulta separada: antes da migration a coluna não existe e o
+     erro é ignorado (vale a sugestão pelo comportamento). */
+  async function carregarScoreCliente(clienteId: string) {
+    const [{ data: crs }, limiteRes] = await Promise.all([
+      supabase.from('crediario').select('*, parcelas_crediario(*)')
+        .eq('user_id', user.id).eq('cliente_id', clienteId)
+        .order('created_at', { ascending: false }),
+      supabase.from('clientes').select('limite_crediario')
+        .eq('id', clienteId).eq('user_id', user.id).maybeSingle(),
+    ])
+    setScoreCliente({
+      clienteId,
+      crediarios: (crs ?? []) as CrediarioResumo[],
+      limiteManual: limiteRes.error ? null : (limiteRes.data?.limite_crediario ?? null),
+    })
   }
 
   /* Abre o cadastro rápido com o nome que já foi digitado */
@@ -1021,7 +1064,11 @@ export default function VendasClient({
   function canConfirmPayment(): boolean {
     if (isHibrido) return pagSlots.every(s => s.metodo && (s.metodo !== 'credito' || !!s.parcelas) && parseFloat(s.valor) > 0)
     const s = pagSlots[0]
-    if (s.metodo === 'crediario') return crParcelas !== null && crDataPrimeira !== ''
+    if (s.metodo === 'crediario') {
+      const entrada = parseFloat(crEntrada) || 0
+      return !!form.clienteId && crParcelas !== null && crDataPrimeira !== ''
+        && entrada >= 0 && entrada < totalFinal
+    }
     return !!s.metodo && (s.metodo !== 'credito' || !!s.parcelas)
   }
 
@@ -1041,7 +1088,7 @@ export default function VendasClient({
 
   function resetPayment() {
     setPagSlots([emptySlot()]); setIsHibrido(false)
-    setCrEntrada(''); setCrParcelas(null); setCrDataPrimeira('')
+    setCrEntrada(''); setCrFormaEntrada('pix'); setCrParcelas(null); setCrDataPrimeira('')
     setTrocoEmHaver(false); setUsarHaver('')
   }
 
@@ -1060,7 +1107,11 @@ export default function VendasClient({
           r[key] = (r[key] || 0) + (parseFloat(amount) || 0)
         })
       } else {
-        const key = fp.startsWith('credito_') ? 'credito' : fp
+        /* venda no crediário: o valor é a entrada — entra no caixa na
+           forma em que a entrada foi paga (pix/dinheiro/…), não numa
+           gaveta genérica "crediario" */
+        const formaEntrada = fp === 'crediario' ? entradaFormaPorVenda[v.id] : null
+        const key = formaEntrada ?? (fp.startsWith('credito_') ? 'credito' : fp)
         r[key] = (r[key] || 0) + Number(v.valor)
       }
     }
@@ -1288,7 +1339,7 @@ export default function VendasClient({
       await ajustarEstoque(dados.voltam.map(paraProduto), 1)   // devolve ao estoque
       await ajustarEstoque(dados.saem.map(paraProduto), -1)    // baixa os novos
 
-      const hoje = new Date().toISOString().split('T')[0]
+      const hoje = hojeLoja()
       const nomesSai = dados.saem.map(s => s.nome + (s._tamanho ? ` ${s._tamanho}` : '')).join(', ')
       const nomesVolta = dados.voltam.map(v => v.nome + (v._tamanho ? ` ${v._tamanho}` : '')).join(', ')
 
@@ -1322,6 +1373,81 @@ export default function VendasClient({
     } finally {
       setSaving(false)
     }
+  }
+
+  /* ── Venda no crediário: transação única no banco ──
+     Venda + baixa de estoque + haver usado + crediário + parcelas
+     numa função só (registrar_venda_crediario, mesmo desenho da
+     portinha). Se qualquer parte falhar, nada é gravado. Antes da
+     migration ser aplicada, avisa e não grava pelo caminho antigo. */
+  async function registrarVendaCrediario(payload: Record<string, unknown>, totalVenda: number) {
+    const entrada = parseFloat(crEntrada) || 0
+    const { data, error } = await supabase.rpc('registrar_venda_crediario', {
+      p_payload: {
+        cliente_id: payload.cliente_id,
+        cliente_nome: payload.cliente_nome,
+        total: totalVenda,
+        entrada,
+        forma_entrada: entrada > 0 ? crFormaEntrada : null,
+        num_parcelas: crParcelas ?? 1,
+        primeira_parcela: crDataPrimeira,
+        data_venda: payload.data_venda,
+        caixa_id: payload.caixa_id,
+        haver_usado: haverUsado > 0 ? Number(haverUsado.toFixed(2)) : 0,
+        presente: payload.presente,
+        tipo_presente: payload.tipo_presente,
+        obs_presente: payload.obs_presente,
+        presente_tamanho: payload.presente_tamanho,
+        para_dependente_id: payload.para_dependente_id,
+        para_dependente_nome: payload.para_dependente_nome,
+        cpf_nota: payload.cpf_nota,
+        produtos: payload.produtos,
+      },
+    })
+    if (error) {
+      setFormError(erroMigrationPendente(error) ? MSG_MIGRATION_PENDENTE : error.message)
+      setSaving(false); setShowPayment(false)
+      return
+    }
+    const vendaId = (data as { venda_id: string }).venda_id
+    const crediarioId = (data as { crediario_id: string }).crediario_id
+
+    /* Relê venda e crediário gravados pra tela refletir o banco */
+    const [{ data: vendaRow }, { data: crRow }] = await Promise.all([
+      supabase.from('vendas').select('*').eq('id', vendaId).single(),
+      supabase.from('crediario').select('*, parcelas_crediario(*)').eq('id', crediarioId).single(),
+    ])
+    if (vendaRow) setVendas(vs => [vendaRow as Venda, ...vs])
+    if (crRow) setCrediarios(cs => [crRow as CrediarioItem, ...cs])
+    if (haverUsado > 0 && payload.cliente_id) {
+      setSaldosHaver(m => ({
+        ...m,
+        [payload.cliente_id as string]: (m[payload.cliente_id as string] ?? 0) - haverUsado,
+      }))
+    }
+
+    showToast('Venda no crediário registrada.')
+    const produtos = payload.produtos as Produto[]
+    if (produtos.length > 0) {
+      fetch('/api/marcar-plano-vendido', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mes: String(payload.data_venda).slice(0, 7),
+          data_venda: payload.data_venda,
+          produtos_vendidos: produtos,
+        }),
+      }).catch(() => {})
+    }
+    if (payload.cliente_id && !isPresente && agradecer) {
+      fetch('/api/pos-venda', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clienteId: payload.cliente_id, clienteNome: payload.cliente_nome }),
+      }).catch(() => {})
+    }
+    setSaving(false); closeDrawer()
+    if (emitirCupomNaVenda && fiscalAtivo && vendaRow) emitirCupom(vendaRow as Venda)
   }
 
   /* ── Save with payment (new venda) ── */
@@ -1369,6 +1495,10 @@ export default function VendasClient({
         estoque_id: p.estoqueId || undefined,
       })),
     }
+    if (fp === 'crediario') {
+      await registrarVendaCrediario(payload as unknown as Record<string, unknown>, totalVenda)
+      return
+    }
     const { data, error } = await supabase.from('vendas').insert(payload).select().single()
     if (error) { setFormError(error.message); setSaving(false); setShowPayment(false); return }
     setVendas(vs => [data, ...vs])
@@ -1408,39 +1538,6 @@ export default function VendasClient({
       }
     }
 
-    if (fp === 'crediario' && data) {
-      const entrada = parseFloat(crEntrada) || 0
-      const restante = Math.max(0, totalVenda - entrada)
-      const numParcelas = crParcelas ?? 1
-      const valorParcela = numParcelas > 0 ? restante / numParcelas : restante
-      const { data: crData, error: crError } = await supabase.from('crediario').insert({
-        user_id: user.id,
-        venda_id: data.id,
-        cliente_id: payload.cliente_id,
-        cliente_nome: payload.cliente_nome,
-        valor_total: totalVenda,
-        valor_entrada: entrada,
-        num_parcelas: numParcelas,
-        status: 'aberto',
-      }).select().single()
-      if (!crError && crData) {
-        const [y, mo, d] = crDataPrimeira.split('-').map(Number)
-        const parcelas = Array.from({ length: numParcelas }, (_, i) => {
-          const dt = new Date(y, mo - 1 + i, d)
-          return {
-            user_id: user.id,
-            crediario_id: crData.id,
-            numero: i + 1,
-            valor: parseFloat(valorParcela.toFixed(2)),
-            data_vencimento: dt.toISOString().split('T')[0],
-            pago: false,
-          }
-        })
-        const { data: pData } = await supabase.from('parcelas_crediario').insert(parcelas).select()
-        setCrediarios(cs => [{ ...crData, parcelas_crediario: pData ?? [] } as CrediarioItem, ...cs])
-      }
-    }
-
     showToast('Venda registrada.')
     if (payload.produtos.length > 0) {
       const mes = payload.data_venda.slice(0, 7)
@@ -1477,68 +1574,67 @@ export default function VendasClient({
     setDeletingCr(null); setConfirmDelCr(null)
   }
 
-  async function handleMarcarPago(crediarioId: string, parcelaId: string, formaPagamento: string, valorPago?: number) {
-    const today = new Date().toISOString().split('T')[0]
-    const cr = crediarios.find(c => c.id === crediarioId)
-    const parcela = cr?.parcelas_crediario.find(p => p.id === parcelaId)
-    if (!cr || !parcela) return
-    setPagandoParcela(null)
+  /* Relê crediários abertos + livro de pagamentos depois de receber/
+     estornar, pra tela sempre refletir o banco. */
+  async function recarregarCrediarios() {
+    const [{ data: crs }, { data: pags }] = await Promise.all([
+      supabase.from('crediario').select('*, parcelas_crediario(*)')
+        .eq('user_id', user.id).eq('status', 'aberto')
+        .order('created_at', { ascending: false }),
+      supabase.from('crediario_pagamentos').select('*')
+        .eq('user_id', user.id)
+        .order('data_pagamento', { ascending: false })
+        .order('registrado_em', { ascending: false }),
+    ])
+    if (crs) setCrediarios(crs as CrediarioItem[])
+    if (pags) setPagamentosCrediario(pags as PagamentoLivro[])
+  }
 
-    /* Valor efetivamente pago (editável). Distribui a partir da parcela clicada
-       e, se sobrar, nas próximas em aberto. Parcela paga parcial = o valor
-       restante dela diminui (fica o que falta). */
-    const valor = valorPago && valorPago > 0 ? valorPago : parcela.valor
-    const ordenadas = [...cr.parcelas_crediario].sort((a, b) => a.numero - b.numero)
-    const fila = [parcela, ...ordenadas.filter(p => !p.pago && p.id !== parcelaId)]
-
-    type Upd = { id: string; pago: boolean; data_pagamento: string | null; valor: number }
-    const updates: Upd[] = []
-    let restante = valor
-    for (const p of fila) {
-      if (restante <= 0.009) break
-      if (restante >= p.valor - 0.009) {
-        updates.push({ id: p.id, pago: true, data_pagamento: today, valor: p.valor })
-        restante -= p.valor
-      } else {
-        updates.push({ id: p.id, pago: false, data_pagamento: null, valor: Math.round((p.valor - restante) * 100) / 100 })
-        restante = 0
-      }
-    }
-    const aplicado = Math.round((valor - restante) * 100) / 100  // o que entrou na dívida (ignora troco se pagou a mais)
-
-    for (const u of updates) {
-      const { error } = await supabase.from('parcelas_crediario')
-        .update({ pago: u.pago, data_pagamento: u.data_pagamento, valor: u.valor }).eq('id', u.id)
-      if (error) { showToast(error.message, 'error'); return }
-    }
-
-    const { data: novaVenda } = await supabase.from('vendas').insert({
-      user_id: user.id,
-      cliente_id: cr.cliente_id,
-      cliente_nome: cr.cliente_nome,
-      valor: aplicado,
-      data_venda: today,
-      forma_pagamento: formaPagamento,
-      caixa_id: caixa?.id ?? null,
-      produtos: [],
-    }).select().single()
-    if (novaVenda) setVendas(vs => [novaVenda, ...vs])
-
-    const updById = new Map(updates.map(u => [u.id, u]))
-    const updatedParcelas = cr.parcelas_crediario.map(p => {
-      const u = updById.get(p.id)
-      return u ? { ...p, pago: u.pago, data_pagamento: u.data_pagamento, valor: u.valor } : p
+  /* Receber parcela: transação única no banco (livro de pagamentos +
+     parcelas + lançamento no caixa + status). Valor parcial não apaga
+     mais o original; a data é a que o cliente pagou de verdade. */
+  async function handleReceberParcela(
+    crediarioId: string,
+    parcelaId: string,
+    dados: { valor: number; forma: string; dataPagamento: string },
+  ) {
+    const { data, error } = await supabase.rpc('receber_crediario', {
+      p_crediario_id: crediarioId,
+      p_parcela_id: parcelaId,
+      p_valor: dados.valor,
+      p_forma: dados.forma,
+      p_data_pagamento: dados.dataPagamento,
+      p_recebido_por: modo === 'funcionaria' ? 'Funcionária' : 'Dono',
     })
-    const allPaid = updatedParcelas.every(p => p.pago)
-    if (allPaid) {
-      await supabase.from('crediario').update({ status: 'quitado' }).eq('id', crediarioId)
-      setCrediarios(cs => cs.filter(c => c.id !== crediarioId))
-    } else {
-      setCrediarios(cs => cs.map(c =>
-        c.id === crediarioId ? { ...c, parcelas_crediario: updatedParcelas } : c
-      ))
+    if (error) {
+      showToast(erroMigrationPendente(error) ? MSG_MIGRATION_PENDENTE : error.message, 'error')
+      return
     }
-    showToast(`Recebido ${formatBRL(aplicado)} e lançado no faturamento.`)
+    setPagandoParcela(null)
+    const vendaId = (data as { venda_id?: string })?.venda_id
+    if (vendaId) {
+      const { data: vendaRow } = await supabase.from('vendas').select('*').eq('id', vendaId).single()
+      if (vendaRow) setVendas(vs => [vendaRow as Venda, ...vs])
+    }
+    await recarregarCrediarios()
+    showToast(`Recebido ${formatBRL(dados.valor)} e lançado no faturamento.`)
+  }
+
+  /* Estornar recebimento: o livro guarda o estorno, nada é apagado;
+     parcela reabre e o lançamento sai do caixa. */
+  async function handleEstornarPagamento(grupoId: string) {
+    const { data, error } = await supabase.rpc('estornar_pagamento_crediario', {
+      p_grupo_id: grupoId,
+      p_motivo: null,
+    })
+    if (error) {
+      showToast(erroMigrationPendente(error) ? MSG_MIGRATION_PENDENTE : error.message, 'error')
+      return
+    }
+    const vendaId = (data as { venda_id?: string })?.venda_id
+    if (vendaId) setVendas(vs => vs.filter(v => v.id !== vendaId))
+    await recarregarCrediarios()
+    showToast('Recebimento estornado — parcela reaberta.')
   }
 
   /* ── Save edit ── */
@@ -1743,22 +1839,20 @@ export default function VendasClient({
 
   /* ── Derived ── */
 
-  const now = new Date()
+  const now = new Date(`${TODAY}T12:00:00Z`) // dia da loja, sem virar à noite pelo UTC
 
   function getDateRange(): { start: string; end: string } | null {
     const todayStr = TODAY
     if (filtro === 'hoje') return { start: todayStr, end: todayStr }
     if (filtro === 'semana') {
-      const day = now.getDay()
+      const base = new Date(`${todayStr}T12:00:00Z`)
+      const day = base.getUTCDay()
       const diff = day === 0 ? -6 : 1 - day
-      const monday = new Date(now)
-      monday.setDate(now.getDate() + diff)
-      return { start: monday.toISOString().split('T')[0], end: todayStr }
+      base.setUTCDate(base.getUTCDate() + diff)
+      return { start: base.toISOString().split('T')[0], end: todayStr }
     }
     if (filtro === 'mes') {
-      const year = now.getFullYear()
-      const month = String(now.getMonth() + 1).padStart(2, '0')
-      return { start: `${year}-${month}-01`, end: todayStr }
+      return { start: `${todayStr.slice(0, 7)}-01`, end: todayStr }
     }
     if (filtro === 'custom' && customStart) {
       return { start: customStart, end: customEnd || todayStr }
@@ -1768,12 +1862,12 @@ export default function VendasClient({
 
   function periodLabel(): string {
     const MESES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro']
-    if (filtro === 'hoje') return `Hoje · ${now.getDate()} de ${MESES[now.getMonth()]}`
+    if (filtro === 'hoje') return `Hoje · ${now.getUTCDate()} de ${MESES[now.getUTCMonth()]}`
     if (filtro === 'semana') {
       const r = getDateRange()
       return r ? `Esta semana · ${formatDate(r.start)} – ${formatDate(r.end)}` : 'Esta semana'
     }
-    if (filtro === 'mes') return `${MESES[now.getMonth()]} de ${now.getFullYear()}`
+    if (filtro === 'mes') return `${MESES[now.getUTCMonth()]} de ${now.getUTCFullYear()}`
     if (filtro === 'custom' && customStart) {
       return customEnd ? `${formatDate(customStart)} – ${formatDate(customEnd)}` : `A partir de ${formatDate(customStart)}`
     }
@@ -1798,10 +1892,7 @@ export default function VendasClient({
     .filter(v => !soViaTerny || (v.cliente_id && origemLeadPorCliente[v.cliente_id]))
   const totalReceita = vendasPeriodo.reduce((s, v) => s + Number(v.valor), 0)
   const ticketMedio = vendasPeriodo.length > 0 ? totalReceita / vendasPeriodo.length : 0
-  const totalAReceber = crediarios.reduce((s, c) => {
-    const pago = c.parcelas_crediario.filter(p => p.pago).reduce((a, p) => a + Number(p.valor), 0)
-    return s + (Number(c.valor_total) - Number(c.valor_entrada) - pago)
-  }, 0)
+  const totalAReceber = somaAReceber(crediarios)
 
   /* ── Render ─────────────────────────────────────────────── */
 
@@ -2234,7 +2325,7 @@ export default function VendasClient({
               <div className="flex flex-col gap-4">
                 {crediarios.map(cr => {
                   const pagos = cr.parcelas_crediario.filter(p => p.pago).length
-                  const restante = cr.parcelas_crediario.filter(p => !p.pago).reduce((s, p) => s + Number(p.valor), 0)
+                  const restante = saldoCrediario(cr)
                   return (
                     <div key={cr.id} className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
                       <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800">
@@ -2268,23 +2359,27 @@ export default function VendasClient({
                         </div>
                       </div>
                       <div className="divide-y divide-zinc-800/60">
-                        {cr.parcelas_crediario.sort((a, b) => a.numero - b.numero).map(p => {
+                        {[...cr.parcelas_crediario].sort((a, b) => a.numero - b.numero).map(p => {
                           const abrindo = pagandoParcela?.parcelaId === p.id
-                          const today = new Date().toISOString().split('T')[0]
+                          const saldo = saldoParcela(p)
+                          const jaPago = pagoParcela(p)
                           return (
                             <div key={p.id} className={p.pago ? 'opacity-40' : ''}>
                               <div className="flex items-center justify-between px-5 py-3">
                                 <div>
                                   <p className="text-sm font-medium">
                                     Parcela {p.numero}/{cr.num_parcelas} &nbsp;·&nbsp; {formatBRL(p.valor)}
+                                    {!p.pago && jaPago > 0 && (
+                                      <span className="text-xs text-emerald-400"> · já pagou {formatBRL(jaPago)}, falta {formatBRL(saldo)}</span>
+                                    )}
                                   </p>
                                   <p className={`text-xs mt-0.5 ${
                                     p.pago ? 'text-emerald-400' :
-                                    p.data_vencimento < today ? 'text-red-400' : 'text-zinc-500'
+                                    p.data_vencimento < TODAY ? 'text-red-400' : 'text-zinc-500'
                                   }`}>
                                     {p.pago
                                       ? `Paga em ${formatDate(p.data_pagamento ?? p.data_vencimento)}`
-                                      : p.data_vencimento < today
+                                      : p.data_vencimento < TODAY
                                         ? `Venceu em ${formatDate(p.data_vencimento)} — atrasada`
                                         : `Vence em ${formatDate(p.data_vencimento)}`
                                     }
@@ -2292,18 +2387,10 @@ export default function VendasClient({
                                 </div>
                                 {!p.pago && !abrindo && (
                                   <button
-                                    onClick={() => { setPagandoParcela({ crediarioId: cr.id, parcelaId: p.id }); setValorPagarParcela(String(p.valor)) }}
+                                    onClick={() => setPagandoParcela({ crediarioId: cr.id, parcelaId: p.id })}
                                     className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded-lg px-3 py-1.5 transition cursor-pointer shrink-0"
                                   >
-                                    Pagar
-                                  </button>
-                                )}
-                                {!p.pago && abrindo && (
-                                  <button
-                                    onClick={() => setPagandoParcela(null)}
-                                    className="text-xs text-zinc-500 hover:text-zinc-300 transition cursor-pointer shrink-0"
-                                  >
-                                    Cancelar
+                                    Receber
                                   </button>
                                 )}
                                 {p.pago && (
@@ -2313,42 +2400,23 @@ export default function VendasClient({
                                 )}
                               </div>
                               {abrindo && (
-                                <div className="px-5 pb-3">
-                                  <div className="flex items-center gap-2 mb-2">
-                                    <label className="text-xs text-zinc-500 shrink-0">Valor pago</label>
-                                    <div className="relative">
-                                      <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs text-zinc-500">R$</span>
-                                      <input
-                                        value={valorPagarParcela}
-                                        onChange={e => setValorPagarParcela(e.target.value)}
-                                        inputMode="decimal"
-                                        className="w-28 bg-zinc-800 border border-zinc-700 rounded-lg pl-7 pr-2 py-1.5 text-sm text-white outline-none focus:border-emerald-500 [color-scheme:dark]"
-                                      />
-                                    </div>
-                                    <span className="text-[11px] text-zinc-600">parcela: {formatBRL(p.valor)}</span>
-                                  </div>
-                                  <p className="text-xs text-zinc-500 mb-2">Como o cliente vai pagar?</p>
-                                  <div className="grid grid-cols-4 gap-2">
-                                    {(['pix','dinheiro','debito','credito'] as const).map(m => (
-                                      <button
-                                        key={m}
-                                        onClick={() => handleMarcarPago(cr.id, p.id, m, parseFloat(valorPagarParcela.replace(',', '.')) || p.valor)}
-                                        className="flex flex-col items-center gap-1 py-2 rounded-lg border border-zinc-700 hover:border-emerald-500/50 hover:bg-emerald-500/10 transition cursor-pointer text-xs font-medium capitalize"
-                                      >
-                                        {m === 'pix' && <IconZap size={16} />}
-                                        {m === 'dinheiro' && <IconBanknote size={16} />}
-                                        {m === 'debito' && <IconCard size={16} />}
-                                        {m === 'credito' && <IconCard size={16} />}
-                                        {m === 'pix' ? 'Pix' : m === 'dinheiro' ? 'Dinheiro' : m === 'debito' ? 'Débito' : 'Crédito'}
-                                      </button>
-                                    ))}
-                                  </div>
+                                <div className="px-5 pb-4">
+                                  <ReceberParcelaForm
+                                    saldoParcela={saldo}
+                                    saldoCrediario={restante}
+                                    onCancel={() => setPagandoParcela(null)}
+                                    onConfirm={dados => handleReceberParcela(cr.id, p.id, dados)}
+                                  />
                                 </div>
                               )}
                             </div>
                           )
                         })}
                       </div>
+                      <HistoricoPagamentos
+                        pagamentos={pagamentosCrediario.filter(pg => pg.crediario_id === cr.id)}
+                        onEstornar={handleEstornarPagamento}
+                      />
                     </div>
                   )
                 })}
@@ -3021,7 +3089,7 @@ export default function VendasClient({
                         {/* Crediário — botão separado full-width */}
                         <button
                           type="button"
-                          onClick={() => { updateSlot(0, { metodo: 'crediario', parcelas: null, recebido: '' }); setCrEntrada(''); setCrParcelas(null); setCrDataPrimeira('') }}
+                          onClick={() => { updateSlot(0, { metodo: 'crediario', parcelas: null, recebido: '' }); setCrEntrada(''); setCrFormaEntrada('pix'); setCrParcelas(null); setCrDataPrimeira(''); if (form.clienteId) carregarScoreCliente(form.clienteId) }}
                           className={`flex items-center gap-3 w-full px-4 py-4 rounded-2xl border-2 transition cursor-pointer ${
                             s.metodo === 'crediario'
                               ? 'border-amber-500 bg-amber-500/15 text-amber-300'
@@ -3104,6 +3172,28 @@ export default function VendasClient({
 
                         {s.metodo === 'crediario' && (
                           <div className="flex flex-col gap-4 bg-amber-500/5 border border-amber-500/20 rounded-2xl p-4">
+                            {!form.clienteId ? (
+                              <p className="text-sm text-amber-300">
+                                Crediário precisa de cliente cadastrado — selecione o cliente na venda
+                                (ou cadastre na hora) pra liberar o fiado com dono e histórico.
+                              </p>
+                            ) : scoreCliente?.clienteId === form.clienteId ? (
+                              (() => {
+                                const sc = scorePagador(scoreCliente.crediarios)
+                                const lim = limiteCrediario(sc, scoreCliente.limiteManual)
+                                const entradaNum = parseFloat(crEntrada) || 0
+                                return (
+                                  <ScorePagadorBloco
+                                    score={sc}
+                                    limite={lim}
+                                    compacto
+                                    alertas={alertasNovoCrediario(sc, lim, Math.max(0, totalFinal - entradaNum))}
+                                  />
+                                )
+                              })()
+                            ) : (
+                              <p className="text-xs text-zinc-500">Consultando histórico de pagamento do cliente…</p>
+                            )}
                             <div>
                               <p className="text-sm font-medium text-zinc-300 mb-2">Entrada (pago agora) — opcional</p>
                               <div className="flex items-center gap-2">
@@ -3116,9 +3206,32 @@ export default function VendasClient({
                                   className={INPUT}
                                 />
                               </div>
+                              {(parseFloat(crEntrada) || 0) > 0 && (
+                                <div className="mt-2">
+                                  <p className="text-xs text-zinc-500 mb-1.5">Como a entrada foi paga?</p>
+                                  <div className="grid grid-cols-4 gap-2">
+                                    {(['pix','dinheiro','debito','credito'] as const).map(m => (
+                                      <button key={m} type="button" onClick={() => setCrFormaEntrada(m)}
+                                        className={`py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                                          crFormaEntrada === m
+                                            ? 'border-amber-500 bg-amber-500/15 text-amber-300'
+                                            : 'border-zinc-700 bg-zinc-800 text-zinc-300 hover:border-zinc-500'
+                                        }`}
+                                      >
+                                        {m === 'pix' ? 'Pix' : m === 'dinheiro' ? 'Dinheiro' : m === 'debito' ? 'Débito' : 'Crédito'}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                               {crEntrada && parseFloat(crEntrada) > 0 && parseFloat(crEntrada) < totalFinal && (
                                 <p className="text-xs text-zinc-500 mt-1.5">
                                   Restante a parcelar: <span className="text-amber-400 font-semibold">{formatBRL(Math.max(0, totalFinal - parseFloat(crEntrada)))}</span>
+                                </p>
+                              )}
+                              {(parseFloat(crEntrada) || 0) >= totalFinal && totalFinal > 0 && (
+                                <p className="text-xs text-red-400 mt-1.5">
+                                  Entrada igual ou maior que o total não é crediário — venda à vista ou reduza a entrada.
                                 </p>
                               )}
                             </div>
@@ -3142,11 +3255,19 @@ export default function VendasClient({
                                   onChange={e => setCrDataPrimeira(e.target.value)}
                                   className={`${INPUT} [color-scheme:dark]`}
                                 />
-                                {crDataPrimeira && crParcelas && (
-                                  <p className="text-xs text-zinc-500 mt-1.5">
-                                    {crParcelas}x de {formatBRL(Math.max(0, totalFinal - (parseFloat(crEntrada) || 0)) / crParcelas)}
-                                  </p>
-                                )}
+                                {crDataPrimeira && crParcelas && (() => {
+                                  const parcelas = montarParcelasCrediario(
+                                    totalFinal, parseFloat(crEntrada) || 0, crParcelas, crDataPrimeira,
+                                  )
+                                  const ultima = parcelas[parcelas.length - 1]
+                                  return (
+                                    <p className="text-xs text-zinc-500 mt-1.5">
+                                      {crParcelas}x de {formatBRL(parcelas[0].valor)}
+                                      {ultima.valor !== parcelas[0].valor && ` (última de ${formatBRL(ultima.valor)})`}
+                                      {' '}· última vence em {formatDate(ultima.data_vencimento)}
+                                    </p>
+                                  )
+                                })()}
                               </div>
                             )}
                           </div>

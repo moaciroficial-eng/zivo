@@ -2,11 +2,15 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import { getModo } from '@/lib/modo'
+import { dataLoja, hojeLoja } from '@/lib/crediario'
 import VendasClient from './VendasClient'
 
 export const metadata: Metadata = { title: 'Vendas — Terny' }
 
-function calcResumoServer(vs: Array<{ forma_pagamento: string | null; valor: number }>) {
+function calcResumoServer(
+  vs: Array<{ id?: string; forma_pagamento: string | null; valor: number }>,
+  entradaFormaPorVenda: Record<string, string> = {},
+) {
   const r: Record<string, number> = {}
   for (const v of vs) {
     const fp = v.forma_pagamento || ''
@@ -19,7 +23,8 @@ function calcResumoServer(vs: Array<{ forma_pagamento: string | null; valor: num
         r[key] = (r[key] || 0) + (parseFloat(amount) || 0)
       })
     } else {
-      const key = fp.startsWith('credito_') ? 'credito' : fp
+      const formaEntrada = fp === 'crediario' && v.id ? entradaFormaPorVenda[v.id] : null
+      const key = formaEntrada ?? (fp.startsWith('credito_') ? 'credito' : fp)
       r[key] = (r[key] || 0) + Number(v.valor)
     }
   }
@@ -31,7 +36,7 @@ export default async function VendasPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  const today = new Date().toISOString().split('T')[0]
+  const today = hojeLoja()
   const d = new Date(today + 'T00:00:00.000Z')
   d.setUTCDate(d.getUTCDate() + 1)
   const tomorrow = d.toISOString().split('T')[0]
@@ -91,14 +96,29 @@ export default async function VendasPage() {
     if (c.origem_lead) origemLeadPorCliente[c.id] = c.origem_lead
   }
 
+  /* Livro de pagamentos + forma da entrada dos crediários. Antes da
+     migration da Fase 1 a tabela/coluna não existe: erro vira lista
+     vazia/mapa vazio, sem quebrar a tela (preview = banco real). */
+  const [{ data: pagamentosCrediario }, entradaRes] = await Promise.all([
+    supabase.from('crediario_pagamentos').select('*').eq('user_id', user.id)
+      .order('data_pagamento', { ascending: false })
+      .order('registrado_em', { ascending: false }),
+    supabase.from('crediario').select('venda_id, forma_entrada')
+      .eq('user_id', user.id).not('forma_entrada', 'is', null),
+  ])
+  const entradaFormaPorVenda: Record<string, string> = {}
+  for (const c of (entradaRes.data ?? []) as { venda_id: string | null; forma_entrada: string | null }[]) {
+    if (c.venda_id && c.forma_entrada) entradaFormaPorVenda[c.venda_id] = c.forma_entrada
+  }
+
   let { data: caixaAtual } = await supabase.from('caixas')
     .select('*').eq('user_id', user.id).eq('status', 'aberto').maybeSingle()
 
   // Auto-fecha caixa de dia anterior que ficou aberto
-  if (caixaAtual && !caixaAtual.data_abertura.startsWith(today)) {
+  if (caixaAtual && dataLoja(caixaAtual.data_abertura) !== today) {
     const vendasDoCaixa = (vendas ?? []).filter(v => v.caixa_id === caixaAtual!.id)
     const totalVendas = vendasDoCaixa.reduce((s, v) => s + Number(v.valor), 0)
-    const resumo = calcResumoServer(vendasDoCaixa)
+    const resumo = calcResumoServer(vendasDoCaixa, entradaFormaPorVenda)
     const valorEsperado = Number(caixaAtual.troco_inicial) + (resumo['dinheiro'] || 0)
     await supabase.from('caixas').update({
       data_fechamento: new Date().toISOString(),
@@ -114,7 +134,7 @@ export default async function VendasPage() {
   if (!caixaAtual) {
     const { data: caixasHoje } = await supabase.from('caixas')
       .select('id').eq('user_id', user.id)
-      .gte('data_abertura', today).lt('data_abertura', tomorrow)
+      .gte('data_abertura', `${today}T00:00:00-03:00`).lt('data_abertura', `${tomorrow}T00:00:00-03:00`)
       .limit(1)
 
     if (!caixasHoje?.length) {
@@ -134,7 +154,7 @@ export default async function VendasPage() {
   // Modo funcionária: só mostra vendas do mês atual (esconde meses anteriores)
   // e não mostra o histórico de caixas fechados.
   const modo = await getModo()
-  const inicioMes = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}-01`
+  const inicioMes = `${today.slice(0, 7)}-01`
   const vendasVisiveis = modo === 'funcionaria'
     ? (vendas ?? []).filter(v => String(v.data_venda) >= inicioMes)
     : (vendas ?? [])
@@ -148,6 +168,8 @@ export default async function VendasPage() {
       caixaAtual={caixaAtual ?? null}
       historicoCaixas={modo === 'funcionaria' ? [] : (historicoCaixas ?? [])}
       initialCrediarios={crediarios ?? []}
+      initialPagamentosCrediario={pagamentosCrediario ?? []}
+      entradaFormaPorVenda={entradaFormaPorVenda}
       marcaPorCliente={marcaPorCliente}
       origemLeadPorCliente={origemLeadPorCliente}
       fotoMap={fotoMap}
