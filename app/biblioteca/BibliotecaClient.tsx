@@ -4,6 +4,11 @@ import { useState, useRef, ChangeEvent } from 'react'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import BarcodeScanner, { type ScanLabelResult } from '@/app/components/BarcodeScanner'
+import FotosReferenciaPicker from '@/app/components/FotosReferenciaPicker'
+import {
+  erroSemColunaReferencias, parseReferencias, removerArquivosReferencia, subirReferencias,
+  type FotoReferencia, type ReferenciaPendente,
+} from '@/lib/fotos-referencia'
 
 /* ── Types ─────────────────────────────────────────────────── */
 
@@ -19,6 +24,7 @@ type BibliotecaFoto = {
   url_original?: string | null
   storage_path_original?: string | null
   melhorada_em?: string | null
+  fotos_referencia?: FotoReferencia[] | null
 }
 
 type EstoqueItem = {
@@ -103,6 +109,7 @@ export default function BibliotecaClient({
   const [drawer, setDrawer] = useState(false)
   const [step, setStep] = useState<'photo' | 'link'>('photo')
   const [photoFile, setPhotoFile] = useState<File | null>(null)
+  const [referenciasPendentes, setReferenciasPendentes] = useState<ReferenciaPendente[]>([])
   const [photoPreview, setPhotoPreview] = useState('')
   const [productSearch, setProductSearch] = useState('')
   const [searchDropdown, setSearchDropdown] = useState(false)
@@ -200,6 +207,8 @@ export default function BibliotecaClient({
   function openDrawer() {
     setStep('photo')
     setPhotoFile(null)
+    referenciasPendentes.forEach(r => URL.revokeObjectURL(r.preview))
+    setReferenciasPendentes([])
     if (photoPreview) URL.revokeObjectURL(photoPreview)
     setPhotoPreview('')
     setProductSearch('')
@@ -212,6 +221,8 @@ export default function BibliotecaClient({
   function closeDrawer() {
     setDrawer(false)
     if (photoPreview) URL.revokeObjectURL(photoPreview)
+    referenciasPendentes.forEach(r => URL.revokeObjectURL(r.preview))
+    setReferenciasPendentes([])
   }
 
   /* ── Save ── */
@@ -231,6 +242,10 @@ export default function BibliotecaClient({
 
       const { data: { publicUrl } } = supabase.storage.from('biblioteca').getPublicUrl(uploadData.path)
 
+      /* Fotos extras (detalhes/tecido): referência pra Muse montar a
+         foto final, ligadas a esta mesma foto — não viram catálogo. */
+      const referencias = await subirReferencias(supabase, user.id, referenciasPendentes, compressImage)
+
       const modelo = extractModelo(selectedProduct.nome)
       const base = {
         user_id: user.id,
@@ -243,10 +258,23 @@ export default function BibliotecaClient({
       /* Foto nova nasce aguardando melhoria da Muse, com a original
          guardada. Se a migration ainda não entrou no banco (preview
          compartilha o banco de produção), salva do jeito antigo. */
-      let { data, error } = await supabase.from('biblioteca_fotos').insert({
-        ...base, status_foto: 'pendente',
+      const melhoria = {
+        status_foto: 'pendente',
         url_original: publicUrl, storage_path_original: uploadData.path,
+      }
+      let referenciasGuardadas = referencias.length > 0
+      let { data, error } = await supabase.from('biblioteca_fotos').insert({
+        ...base, ...melhoria, fotos_referencia: referencias,
       }).select()
+      if (erroSemColunaReferencias(error)) {
+        /* Sem a coluna no banco: descarta os arquivos extras e salva
+           a principal com a melhoria, avisando no fim. */
+        referenciasGuardadas = false
+        await removerArquivosReferencia(supabase, referencias)
+        const retry = await supabase.from('biblioteca_fotos')
+          .insert({ ...base, ...melhoria }).select()
+        data = retry.data; error = retry.error
+      }
       if (error) {
         const retry = await supabase.from('biblioteca_fotos').insert(base).select()
         data = retry.data; error = retry.error
@@ -254,7 +282,13 @@ export default function BibliotecaClient({
 
       if (error) { showToast(error.message, 'error'); setSaving(false); return }
       if (data?.[0]) setFotos(fs => [data[0], ...fs])
-      showToast(`Foto vinculada a ${variants.length} produto(s)`)
+      if (referencias.length > 0 && !referenciasGuardadas) {
+        showToast('Foto salva, mas as fotos de referência ainda não estão ativadas no banco.', 'error')
+      } else {
+        showToast(referencias.length > 0
+          ? `Foto + ${referencias.length} referência(s) vinculadas a ${variants.length} produto(s)`
+          : `Foto vinculada a ${variants.length} produto(s)`)
+      }
       closeDrawer()
     } catch {
       showToast('Erro ao salvar foto', 'error')
@@ -277,7 +311,11 @@ export default function BibliotecaClient({
   }
 
   async function handleDelete(foto: BibliotecaFoto) {
-    const paths = [foto.storage_path, foto.storage_path_original].filter((p): p is string => !!p)
+    const paths = [
+      foto.storage_path,
+      foto.storage_path_original,
+      ...parseReferencias(foto.fotos_referencia).map(r => r.storage_path),
+    ].filter((p): p is string => !!p)
     await supabase.storage.from('biblioteca').remove([...new Set(paths)])
     await supabase.from('biblioteca_fotos').delete().eq('id', foto.id)
     setFotos(fs => fs.filter(f => f.id !== foto.id))
@@ -485,6 +523,22 @@ export default function BibliotecaClient({
               {viewFoto.status_foto === 'pendente' && (
                 <p className="text-xs text-[#E0B36A] mt-2">Foto aguardando melhoria da Muse…</p>
               )}
+              {parseReferencias(viewFoto.fotos_referencia).length > 0 && (
+                <div className="mt-3">
+                  <p className="text-xs text-zinc-500 mb-1.5">Referências pra melhoria (não são foto do catálogo)</p>
+                  <div className="flex gap-2">
+                    {parseReferencias(viewFoto.fotos_referencia).map(ref => (
+                      <div key={ref.papel} className="relative">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={ref.url} alt={ref.papel === 'detalhes' ? 'Foto de detalhes' : 'Foto do tecido'} className="w-20 h-20 rounded-lg object-cover bg-zinc-800" />
+                        <span className="absolute bottom-1 left-1 bg-black/70 text-white text-[10px] font-medium px-1.5 py-0.5 rounded backdrop-blur-sm">
+                          {ref.papel === 'detalhes' ? 'Detalhes' : 'Tecido'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {viewFoto.url_original && viewFoto.url !== viewFoto.url_original && (
                 <button
                   onClick={() => handleUsarOriginal(viewFoto)}
@@ -585,6 +639,11 @@ export default function BibliotecaClient({
                     </div>
                   )}
 
+                  <FotosReferenciaPicker
+                    pendentes={referenciasPendentes}
+                    onChange={setReferenciasPendentes}
+                  />
+
                   <div className="flex items-center gap-3 w-full">
                     <div className="flex-1 h-px bg-zinc-800" />
                     <span className="text-xs text-zinc-600">ou</span>
@@ -614,7 +673,10 @@ export default function BibliotecaClient({
                       <img src={photoPreview} alt="Preview" className="w-14 h-14 rounded-lg object-cover bg-zinc-800" />
                       <div>
                         <p className="text-sm font-medium text-zinc-200">Foto selecionada</p>
-                        <p className="text-xs text-zinc-500">Agora vincule ao produto</p>
+                        <p className="text-xs text-zinc-500">
+                          Agora vincule ao produto
+                          {referenciasPendentes.length > 0 && ` · +${referenciasPendentes.length} foto(s) de referência`}
+                        </p>
                       </div>
                     </div>
                   )}

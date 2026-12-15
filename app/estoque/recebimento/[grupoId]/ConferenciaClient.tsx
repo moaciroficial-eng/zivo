@@ -7,6 +7,12 @@ import { createClient } from '@/lib/supabase/client'
 import type { Produto } from '../../types'
 import { imageToBase64 } from '../../_utils/imageUtils'
 import AvisarNovidades, { type NovidadeMarca } from '../AvisarNovidades'
+import FotosReferenciaPicker from '@/app/components/FotosReferenciaPicker'
+import {
+  erroSemColunaReferencias, mesclarReferencias, parseReferencias,
+  removerArquivosReferencia, subirReferencias,
+  type FotoReferencia, type PapelReferencia, type ReferenciaPendente,
+} from '@/lib/fotos-referencia'
 
 /* ── Types ── */
 
@@ -63,7 +69,17 @@ async function compressImage(file: File): Promise<Blob> {
   })
 }
 
-type ModeloFoto = { url: string; fotoId: string | null; uploading: boolean }
+type ModeloFoto = {
+  url: string
+  fotoId: string | null
+  uploading: boolean
+  referencias: FotoReferencia[]
+  referenciasPendentes: ReferenciaPendente[]
+}
+
+const fotoVazia = (): ModeloFoto => ({
+  url: '', fotoId: null, uploading: false, referencias: [], referenciasPendentes: [],
+})
 type ModeloGrupo = { key: string; label: string; nome: string; marca: string | null; cor: string | null; ids: string[] }
 
 
@@ -177,13 +193,29 @@ export default function ConferenciaClient({
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const { data } = await supabase.from('biblioteca_fotos').select('id, url, estoque_ids').eq('user_id', user.id)
+      const consulta = (colunas: string) => supabase
+        .from('biblioteca_fotos').select(colunas).eq('user_id', user.id)
+      let { data, error } = await consulta('id, url, estoque_ids, fotos_referencia')
+      if (erroSemColunaReferencias(error)) {
+        ;({ data, error } = await consulta('id, url, estoque_ids'))
+      }
       if (cancelled || !data) return
+      const linhas = data as unknown as {
+        id: string; url: string; estoque_ids: string[]; fotos_referencia?: unknown
+      }[]
       setFotos(prev => {
         const next = { ...prev }
         for (const m of modelos) {
-          const hit = data.find(f => Array.isArray(f.estoque_ids) && f.estoque_ids.some((id: string) => m.ids.includes(id)))
-          if (hit) next[m.key] = { url: hit.url, fotoId: hit.id, uploading: false }
+          const hit = linhas.find(f => Array.isArray(f.estoque_ids) && f.estoque_ids.some(id => m.ids.includes(id)))
+          if (hit) {
+            next[m.key] = {
+              ...(prev[m.key] ?? fotoVazia()),
+              url: hit.url,
+              fotoId: hit.id,
+              uploading: false,
+              referencias: parseReferencias(hit.fotos_referencia),
+            }
+          }
         }
         return next
       })
@@ -192,13 +224,21 @@ export default function ConferenciaClient({
   }, [modelos, supabase, user.id])
 
   async function uploadFotoModelo(m: ModeloGrupo, file: File) {
-    setFotos(prev => ({ ...prev, [m.key]: { url: prev[m.key]?.url ?? '', fotoId: prev[m.key]?.fotoId ?? null, uploading: true } }))
+    const atual = fotos[m.key] ?? fotoVazia()
+    setFotos(prev => ({ ...prev, [m.key]: { ...(prev[m.key] ?? fotoVazia()), uploading: true } }))
     try {
       const compressed = await compressImage(file)
       const path = `${user.id}/${Date.now()}.jpg`
       const { data: up, error: upErr } = await supabase.storage.from('biblioteca').upload(path, compressed, { contentType: 'image/jpeg' })
       if (upErr) throw new Error(upErr.message)
       const { data: { publicUrl } } = supabase.storage.from('biblioteca').getPublicUrl(up.path)
+
+      /* Fotos extras escolhidas sobem junto; as já salvas continuam
+         valendo (a nova ganha do mesmo papel). */
+      const novasReferencias = await subirReferencias(
+        supabase, user.id, atual.referenciasPendentes, compressImage,
+      )
+      const { finais: referencias, substituidas } = mesclarReferencias(atual.referencias, novasReferencias)
 
       // Vincula a foto a TODAS as variações do mesmo modelo+marca+cor (só o tamanho muda)
       const modelo = extractModelo(m.nome)
@@ -214,14 +254,22 @@ export default function ConferenciaClient({
         .map(v => v.id)
       for (const id of m.ids) if (!variantIds.includes(id)) variantIds.push(id)
 
-      const existing = fotos[m.key]?.fotoId ?? null
+      const existing = atual.fotoId
       let fotoId = existing
+      let referenciasGuardadas = true
       if (existing) {
         /* Foto nova/trocada aguarda melhoria da Muse; sem a migration
            no banco, salva do jeito antigo. */
         const melhoria = { status_foto: 'pendente', url_original: publicUrl, storage_path_original: path, melhorada_em: null }
         let { error } = await supabase.from('biblioteca_fotos')
-          .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds, ...melhoria }).eq('id', existing)
+          .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds, ...melhoria, fotos_referencia: referencias }).eq('id', existing)
+        if (erroSemColunaReferencias(error)) {
+          referenciasGuardadas = false
+          await removerArquivosReferencia(supabase, novasReferencias)
+          const retry = await supabase.from('biblioteca_fotos')
+            .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds, ...melhoria }).eq('id', existing)
+          error = retry.error
+        }
         if (error) {
           const retry = await supabase.from('biblioteca_fotos')
             .update({ url: publicUrl, storage_path: path, estoque_ids: variantIds }).eq('id', existing)
@@ -232,7 +280,14 @@ export default function ConferenciaClient({
         const base = { user_id: user.id, url: publicUrl, storage_path: path, modelo, marca: m.marca, estoque_ids: variantIds }
         const melhoria = { status_foto: 'pendente', url_original: publicUrl, storage_path_original: path }
         let { data: novo, error } = await supabase.from('biblioteca_fotos')
-          .insert({ ...base, ...melhoria }).select('id').maybeSingle()
+          .insert({ ...base, ...melhoria, fotos_referencia: referencias }).select('id').maybeSingle()
+        if (erroSemColunaReferencias(error)) {
+          referenciasGuardadas = false
+          await removerArquivosReferencia(supabase, novasReferencias)
+          const retry = await supabase.from('biblioteca_fotos')
+            .insert({ ...base, ...melhoria }).select('id').maybeSingle()
+          novo = retry.data; error = retry.error
+        }
         if (error) {
           const retry = await supabase.from('biblioteca_fotos').insert(base).select('id').maybeSingle()
           novo = retry.data; error = retry.error
@@ -240,12 +295,95 @@ export default function ConferenciaClient({
         if (error) throw new Error(error.message)
         fotoId = novo?.id ?? null
       }
-      setFotos(prev => ({ ...prev, [m.key]: { url: publicUrl, fotoId, uploading: false } }))
-      showToast(m.ids.length > 1 ? 'Foto salva — vale pra todos os tamanhos' : 'Foto salva')
+      if (referenciasGuardadas) await removerArquivosReferencia(supabase, substituidas)
+      atual.referenciasPendentes.forEach(r => URL.revokeObjectURL(r.preview))
+      setFotos(prev => ({
+        ...prev,
+        [m.key]: {
+          url: publicUrl,
+          fotoId,
+          uploading: false,
+          referencias: referenciasGuardadas ? referencias : atual.referencias,
+          referenciasPendentes: [],
+        },
+      }))
+      if (!referenciasGuardadas && novasReferencias.length > 0) {
+        showToast('Foto salva, mas as fotos de referência ainda não estão ativadas no banco.', 'error')
+      } else {
+        showToast(m.ids.length > 1 ? 'Foto salva — vale pra todos os tamanhos' : 'Foto salva')
+      }
     } catch {
-      setFotos(prev => ({ ...prev, [m.key]: { url: prev[m.key]?.url ?? '', fotoId: prev[m.key]?.fotoId ?? null, uploading: false } }))
+      setFotos(prev => ({ ...prev, [m.key]: { ...(prev[m.key] ?? fotoVazia()), uploading: false } }))
       showToast('Não consegui subir a foto. Tente de novo.', 'error')
     }
+  }
+
+  /* Foto extra com a principal já salva: sobe na hora, liga à mesma
+     foto e devolve pra fila de melhoria. Sem principal ainda, fica
+     aguardando e sobe junto com ela. */
+  async function handleReferenciasModelo(m: ModeloGrupo, novas: ReferenciaPendente[]) {
+    const atual = fotos[m.key] ?? fotoVazia()
+    const adicionou = novas.some(n => !atual.referenciasPendentes.some(a => a.papel === n.papel && a.file === n.file))
+    setFotos(prev => ({
+      ...prev,
+      [m.key]: { ...(prev[m.key] ?? fotoVazia()), referenciasPendentes: novas },
+    }))
+    if (!adicionou || !atual.fotoId) return
+    setFotos(prev => ({ ...prev, [m.key]: { ...(prev[m.key] ?? fotoVazia()), uploading: true } }))
+    try {
+      const subidas = await subirReferencias(supabase, user.id, novas, compressImage)
+      const { finais, substituidas } = mesclarReferencias(atual.referencias, subidas)
+      const { error } = await supabase.from('biblioteca_fotos')
+        .update({ fotos_referencia: finais, status_foto: 'pendente', melhorada_em: null })
+        .eq('id', atual.fotoId)
+      if (erroSemColunaReferencias(error)) {
+        await removerArquivosReferencia(supabase, subidas)
+        novas.forEach(r => URL.revokeObjectURL(r.preview))
+        setFotos(prev => ({
+          ...prev,
+          [m.key]: { ...(prev[m.key] ?? fotoVazia()), uploading: false, referenciasPendentes: [] },
+        }))
+        showToast('Fotos de referência ainda não estão ativadas no banco.', 'error')
+        return
+      }
+      if (error) throw new Error(error.message)
+      await removerArquivosReferencia(supabase, substituidas)
+      novas.forEach(r => URL.revokeObjectURL(r.preview))
+      setFotos(prev => ({
+        ...prev,
+        [m.key]: {
+          ...(prev[m.key] ?? fotoVazia()),
+          uploading: false,
+          referencias: finais,
+          referenciasPendentes: [],
+        },
+      }))
+      showToast('Referência salva — foto na fila de melhoria da Muse 📸')
+    } catch {
+      setFotos(prev => ({ ...prev, [m.key]: { ...(prev[m.key] ?? fotoVazia()), uploading: false } }))
+      showToast('Não consegui subir a foto de referência. Tente de novo.', 'error')
+    }
+  }
+
+  async function removerReferenciaModelo(m: ModeloGrupo, papel: PapelReferencia) {
+    const atual = fotos[m.key] ?? fotoVazia()
+    const alvo = atual.referencias.find(r => r.papel === papel)
+    if (!alvo) return
+    if (atual.fotoId) {
+      const restantes = atual.referencias.filter(r => r.papel !== papel)
+      const { error } = await supabase.from('biblioteca_fotos')
+        .update({ fotos_referencia: restantes }).eq('id', atual.fotoId)
+      if (error) { showToast(error.message, 'error'); return }
+    }
+    await removerArquivosReferencia(supabase, [alvo])
+    setFotos(prev => ({
+      ...prev,
+      [m.key]: {
+        ...(prev[m.key] ?? fotoVazia()),
+        referencias: (prev[m.key]?.referencias ?? []).filter(r => r.papel !== papel),
+      },
+    }))
+    showToast('Foto de referência removida')
   }
 
   /* ── Scan ── */
@@ -523,14 +661,15 @@ export default function ConferenciaClient({
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
               <div className="px-5 py-4 border-b border-zinc-800">
                 <h2 className="font-semibold text-sm">Fotos dos produtos</h2>
-                <p className="text-xs text-zinc-500 mt-0.5">Uma foto por modelo — vale pra todos os tamanhos (P, M, G…)</p>
+                <p className="text-xs text-zinc-500 mt-0.5">Uma foto principal por modelo — vale pra todos os tamanhos (P, M, G…). Se quiser, junte até 2 fotos de referência (detalhes e tecido) pra Muse montar a foto final mais real.</p>
               </div>
-              <div className="divide-y divide-zinc-800/60 max-h-[420px] overflow-y-auto">
+              <div className="divide-y divide-zinc-800/60 max-h-[560px] overflow-y-auto">
                 {modelos.map(m => {
                   const f = fotos[m.key]
                   const sub = [m.marca, m.cor].filter(Boolean).join(' · ')
                   return (
-                    <div key={m.key} className="px-5 py-3.5 flex items-center gap-3">
+                    <div key={m.key} className="px-5 py-3.5 flex flex-col gap-3">
+                      <div className="flex items-center gap-3">
                       <div className="w-12 h-12 rounded-lg bg-zinc-800 border border-zinc-700 overflow-hidden shrink-0 flex items-center justify-center text-zinc-600">
                         {f?.url
                           ? <img src={f.url} alt="" className="w-full h-full object-cover" />
@@ -555,6 +694,14 @@ export default function ConferenciaClient({
                           onChange={e => { const file = e.target.files?.[0]; if (file) uploadFotoModelo(m, file); e.target.value = '' }}
                         />
                       </label>
+                      </div>
+                      <FotosReferenciaPicker
+                        pendentes={f?.referenciasPendentes ?? []}
+                        salvas={f?.referencias ?? []}
+                        onChange={novas => handleReferenciasModelo(m, novas)}
+                        onRemoverSalva={papel => removerReferenciaModelo(m, papel)}
+                        disabled={f?.uploading ?? false}
+                      />
                     </div>
                   )
                 })}
