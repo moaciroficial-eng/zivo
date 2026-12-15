@@ -100,6 +100,7 @@ select p.user_id, p.crediario_id, p.id, c.cliente_id, p.valor, 'outros',
   from public.parcelas_crediario p
   join public.crediario c on c.id = p.crediario_id
  where p.pago = true
+   and p.valor > 0
    and not exists (
      select 1 from public.crediario_pagamentos cp where cp.parcela_id = p.id
    );
