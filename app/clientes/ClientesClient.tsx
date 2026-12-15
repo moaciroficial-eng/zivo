@@ -4,6 +4,13 @@ import { useState, useRef } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
+import {
+  hojeLoja, limiteCrediario, pagoParcela, saldoCrediario, saldoParcela, scorePagador,
+} from '@/lib/crediario'
+import {
+  HistoricoPagamentos, MSG_MIGRATION_PENDENTE, ReceberParcelaForm, ScorePagadorBloco,
+  erroMigrationPendente, type PagamentoLivro,
+} from '@/app/components/crediario/CrediarioUI'
 
 export type Dependente = {
   id: string
@@ -79,6 +86,7 @@ type HistoricoCrediario = {
     id: string
     numero: number
     valor: number
+    valor_pago?: number | null
     data_vencimento: string
     pago: boolean
     data_pagamento: string | null
@@ -270,6 +278,10 @@ export default function ClientesClient({
   const [calculandoInsight, setCalculandoInsight] = useState(false)
 
   const [pagandoParcelaCliente, setPagandoParcelaCliente] = useState<{ crediarioId: string; parcelaId: string } | null>(null)
+  const [pagamentosCliente, setPagamentosCliente] = useState<PagamentoLivro[]>([])
+  const [limiteManualCliente, setLimiteManualCliente] = useState<number | null>(null)
+  const [limiteEditando, setLimiteEditando] = useState('')
+  const [salvandoLimite, setSalvandoLimite] = useState(false)
 
   const [dependentes, setDependentes] = useState<Dependente[]>([])
   const [addingDep, setAddingDep] = useState(false)
@@ -369,15 +381,46 @@ export default function ClientesClient({
 
   async function loadHistorico(c: Cliente) {
     setLoadingHistorico(true)
-    const [{ data: vendas }, { data: crediarios }] = await Promise.all([
+    const [{ data: vendas }, { data: crediarios }, { data: pagamentos }, limiteRes] = await Promise.all([
       supabase.from('vendas').select('id, valor, data_venda, forma_pagamento, produtos')
         .eq('cliente_id', c.id).order('data_venda', { ascending: false }),
       supabase.from('crediario').select('*, parcelas_crediario(*)')
         .eq('cliente_id', c.id).order('created_at', { ascending: false }),
+      /* livro de pagamentos: antes da migration a tabela não existe,
+         erro vira lista vazia sem quebrar a ficha */
+      supabase.from('crediario_pagamentos').select('*')
+        .eq('cliente_id', c.id)
+        .order('data_pagamento', { ascending: false })
+        .order('registrado_em', { ascending: false }),
+      supabase.from('clientes').select('limite_crediario')
+        .eq('id', c.id).maybeSingle(),
     ])
     setHistoricoVendas((vendas ?? []) as HistoricoVenda[])
     setHistoricoCrediarios((crediarios ?? []) as HistoricoCrediario[])
+    setPagamentosCliente((pagamentos ?? []) as PagamentoLivro[])
+    const limite = limiteRes.error ? null : (limiteRes.data?.limite_crediario ?? null)
+    setLimiteManualCliente(limite)
+    setLimiteEditando(limite != null ? String(limite).replace('.', ',') : '')
     setLoadingHistorico(false)
+  }
+
+  /* Limite manual do dono (vazio = volta pra sugestão pelo score) */
+  async function salvarLimiteManual() {
+    if (!editing) return
+    const texto = limiteEditando.trim()
+    const valor = texto === '' ? null
+      : parseFloat(texto.includes(',') ? texto.replace(/\./g, '').replace(',', '.') : texto)
+    if (valor != null && !(valor > 0)) { showToast('Informe um limite válido ou deixe vazio.', 'error'); return }
+    setSalvandoLimite(true)
+    const { error } = await supabase.from('clientes')
+      .update({ limite_crediario: valor }).eq('id', editing.id)
+    setSalvandoLimite(false)
+    if (error) {
+      showToast(erroMigrationPendente(error) ? MSG_MIGRATION_PENDENTE : error.message, 'error')
+      return
+    }
+    setLimiteManualCliente(valor)
+    showToast(valor == null ? 'Limite voltou pra sugestão automática.' : 'Limite de crediário salvo.')
   }
 
   async function loadInsight(c: Cliente) {
@@ -403,40 +446,43 @@ export default function ClientesClient({
     setCalculandoInsight(false)
   }
 
-  async function handleMarcarParcelaPaga(crediarioId: string, parcelaId: string, formaPagamento: string) {
-    const cr = historicoCrediarios.find(c => c.id === crediarioId)
-    const parcela = cr?.parcelas_crediario.find(p => p.id === parcelaId)
-    if (!cr || !parcela || !editing) return
+  /* Receber parcela na ficha: mesma transação de Vendas — parcial com
+     data do pagamento editável, livro de pagamentos, caixa junto. */
+  async function handleReceberParcelaCliente(
+    crediarioId: string,
+    parcelaId: string,
+    dados: { valor: number; forma: string; dataPagamento: string },
+  ) {
+    if (!editing) return
+    const { error } = await supabase.rpc('receber_crediario', {
+      p_crediario_id: crediarioId,
+      p_parcela_id: parcelaId,
+      p_valor: dados.valor,
+      p_forma: dados.forma,
+      p_data_pagamento: dados.dataPagamento,
+      p_recebido_por: 'Dono',
+    })
+    if (error) {
+      showToast(erroMigrationPendente(error) ? MSG_MIGRATION_PENDENTE : error.message, 'error')
+      return
+    }
     setPagandoParcelaCliente(null)
-    const today = new Date().toISOString().split('T')[0]
-    const { error } = await supabase
-      .from('parcelas_crediario')
-      .update({ pago: true, data_pagamento: today })
-      .eq('id', parcelaId)
-    if (error) { showToast(error.message, 'error'); return }
-    const { data: caixaAberto } = await supabase
-      .from('caixas').select('id').eq('user_id', user.id).eq('status', 'aberto').maybeSingle()
-    await supabase.from('vendas').insert({
-      user_id: user.id,
-      cliente_id: editing.id,
-      cliente_nome: editing.nome,
-      valor: parcela.valor,
-      data_venda: today,
-      forma_pagamento: formaPagamento,
-      caixa_id: caixaAberto?.id ?? null,
-      produtos: [],
-    })
-    const updatedCrediarios = historicoCrediarios.map(c => {
-      if (c.id !== crediarioId) return c
-      const updatedParcelas = c.parcelas_crediario.map(p =>
-        p.id === parcelaId ? { ...p, pago: true, data_pagamento: today } : p
-      )
-      return { ...c, parcelas_crediario: updatedParcelas }
-    })
-    setHistoricoCrediarios(updatedCrediarios)
-    const allPaid = updatedCrediarios.find(c => c.id === crediarioId)?.parcelas_crediario.every(p => p.pago)
-    if (allPaid) await supabase.from('crediario').update({ status: 'quitado' }).eq('id', crediarioId)
+    await loadHistorico(editing)
     showToast('Parcela recebida e lançada no faturamento.')
+  }
+
+  async function handleEstornarPagamentoCliente(grupoId: string) {
+    if (!editing) return
+    const { error } = await supabase.rpc('estornar_pagamento_crediario', {
+      p_grupo_id: grupoId,
+      p_motivo: null,
+    })
+    if (error) {
+      showToast(erroMigrationPendente(error) ? MSG_MIGRATION_PENDENTE : error.message, 'error')
+      return
+    }
+    await loadHistorico(editing)
+    showToast('Recebimento estornado — parcela reaberta.')
   }
 
   async function handleSave() {
@@ -566,7 +612,7 @@ export default function ClientesClient({
     e.target.value = ''
   }
 
-  const hojeStr = new Date().toISOString().split('T')[0]
+  const hojeStr = hojeLoja()
   const mesAtual = new Date().getMonth() + 1
   const semTamanho = (c: Cliente) => !c.tamanho_camiseta && !c.tamanho_calca && !c.tamanho_tenis
   const diasSemComprar = (c: Cliente) => {
@@ -1020,7 +1066,7 @@ export default function ClientesClient({
                     return prods.length > 0
                   })
                   const totalRecebido = historicoVendas.reduce((s, v) => s + Number(v.valor), 0)
-                  const today = new Date().toISOString().split('T')[0]
+                  const today = hojeLoja()
                   return (
                     <>
                       {/* Resumo */}
@@ -1035,13 +1081,46 @@ export default function ClientesClient({
                         </div>
                       </div>
 
+                      {/* Score de bom pagador + limite de crediário */}
+                      {(() => {
+                        const sc = scorePagador(historicoCrediarios, today)
+                        const lim = limiteCrediario(sc, limiteManualCliente)
+                        return (
+                          <div className="flex flex-col gap-2">
+                            <ScorePagadorBloco score={sc} limite={lim} />
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <label className="text-xs text-zinc-500">Limite manual (opcional)</label>
+                              <div className="relative">
+                                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-zinc-500">R$</span>
+                                <input
+                                  value={limiteEditando}
+                                  onChange={e => setLimiteEditando(e.target.value)}
+                                  inputMode="decimal"
+                                  placeholder="sugerido"
+                                  className="w-28 bg-zinc-800 border border-zinc-700 rounded-lg pl-8 pr-2 py-1.5 text-sm text-white outline-none focus:border-[#C79A54] [color-scheme:dark]"
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                onClick={salvarLimiteManual}
+                                disabled={salvandoLimite}
+                                className="text-xs font-semibold text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg px-3 py-1.5 transition cursor-pointer disabled:opacity-50"
+                              >
+                                {salvandoLimite ? 'Salvando…' : 'Salvar limite'}
+                              </button>
+                              <span className="text-[11px] text-zinc-600">vazio = sugestão pelo comportamento</span>
+                            </div>
+                          </div>
+                        )
+                      })()}
+
                       {/* Crediários em aberto */}
                       {historicoCrediarios.filter(c => c.status === 'aberto').length > 0 && (
                         <div>
                           <p className="text-xs font-semibold text-amber-400 uppercase tracking-wider mb-2">Crediário em Aberto</p>
                           <div className="flex flex-col gap-3">
                             {historicoCrediarios.filter(c => c.status === 'aberto').map(cr => {
-                              const restante = cr.parcelas_crediario.filter(p => !p.pago).reduce((s, p) => s + Number(p.valor), 0)
+                              const restante = saldoCrediario(cr)
                               return (
                                 <div key={cr.id} className="bg-amber-500/5 border border-amber-500/20 rounded-xl overflow-hidden">
                                   <div className="flex items-center justify-between px-4 py-3 border-b border-amber-500/10">
@@ -1052,13 +1131,20 @@ export default function ClientesClient({
                                     <p className="text-sm font-bold text-amber-400">{formatBRL(restante)} restante</p>
                                   </div>
                                   <div className="divide-y divide-amber-500/10">
-                                    {cr.parcelas_crediario.sort((a, b) => a.numero - b.numero).map(p => {
+                                    {[...cr.parcelas_crediario].sort((a, b) => a.numero - b.numero).map(p => {
                                       const abrindo = pagandoParcelaCliente?.parcelaId === p.id
+                                      const saldo = saldoParcela(p)
+                                      const jaPago = pagoParcela(p)
                                       return (
                                         <div key={p.id} className={p.pago ? 'opacity-40' : ''}>
                                           <div className="flex items-center justify-between px-4 py-2.5">
                                             <div>
-                                              <p className="text-sm font-medium">Parcela {p.numero} · {formatBRL(p.valor)}</p>
+                                              <p className="text-sm font-medium">
+                                                Parcela {p.numero} · {formatBRL(p.valor)}
+                                                {!p.pago && jaPago > 0 && (
+                                                  <span className="text-xs text-emerald-400"> · já pagou {formatBRL(jaPago)}, falta {formatBRL(saldo)}</span>
+                                                )}
+                                              </p>
                                               <p className={`text-xs mt-0.5 ${p.pago ? 'text-emerald-400' : p.data_vencimento < today ? 'text-red-400' : 'text-zinc-500'}`}>
                                                 {p.pago ? `Paga em ${formatDate(p.data_pagamento ?? p.data_vencimento)}` : p.data_vencimento < today ? `Atrasada · venceu ${formatDate(p.data_vencimento)}` : `Vence ${formatDate(p.data_vencimento)}`}
                                               </p>
@@ -1068,48 +1154,45 @@ export default function ClientesClient({
                                                 onClick={() => setPagandoParcelaCliente({ crediarioId: cr.id, parcelaId: p.id })}
                                                 className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded-lg px-3 py-1.5 transition cursor-pointer shrink-0"
                                               >
-                                                Pagar
-                                              </button>
-                                            )}
-                                            {!p.pago && abrindo && (
-                                              <button
-                                                onClick={() => setPagandoParcelaCliente(null)}
-                                                className="text-xs text-zinc-500 hover:text-zinc-300 transition cursor-pointer shrink-0"
-                                              >
-                                                Cancelar
+                                                Receber
                                               </button>
                                             )}
                                             {p.pago && <span className="text-xs text-emerald-500 flex items-center gap-1"><IconCheck size={12} /> Pago</span>}
                                           </div>
                                           {abrindo && (
                                             <div className="px-4 pb-3">
-                                              <p className="text-xs text-zinc-500 mb-2">Como o cliente vai pagar?</p>
-                                              <div className="grid grid-cols-4 gap-2">
-                                                {[
-                                                  { id: 'pix', label: 'Pix' },
-                                                  { id: 'dinheiro', label: 'Dinheiro' },
-                                                  { id: 'debito', label: 'Débito' },
-                                                  { id: 'credito', label: 'Crédito' },
-                                                ].map(m => (
-                                                  <button
-                                                    key={m.id}
-                                                    onClick={() => handleMarcarParcelaPaga(cr.id, p.id, m.id)}
-                                                    className="py-2 rounded-lg border border-zinc-700 hover:border-emerald-500/50 hover:bg-emerald-500/10 transition cursor-pointer text-xs font-medium"
-                                                  >
-                                                    {m.label}
-                                                  </button>
-                                                ))}
-                                              </div>
+                                              <ReceberParcelaForm
+                                                saldoParcela={saldo}
+                                                saldoCrediario={restante}
+                                                onCancel={() => setPagandoParcelaCliente(null)}
+                                                onConfirm={dados => handleReceberParcelaCliente(cr.id, p.id, dados)}
+                                              />
                                             </div>
                                           )}
                                         </div>
                                       )
                                     })}
                                   </div>
+                                  <HistoricoPagamentos
+                                    pagamentos={pagamentosCliente.filter(pg => pg.crediario_id === cr.id)}
+                                    onEstornar={handleEstornarPagamentoCliente}
+                                  />
                                 </div>
                               )
                             })}
                           </div>
+                        </div>
+                      )}
+
+                      {/* Pagamentos de crediários já quitados (livro completo) */}
+                      {pagamentosCliente.some(pg =>
+                        !historicoCrediarios.some(c => c.id === pg.crediario_id && c.status === 'aberto')) && (
+                        <div className="bg-zinc-800/40 border border-zinc-700/60 rounded-xl overflow-hidden">
+                          <HistoricoPagamentos
+                            pagamentos={pagamentosCliente.filter(pg =>
+                              !historicoCrediarios.some(c => c.id === pg.crediario_id && c.status === 'aberto'))}
+                            onEstornar={handleEstornarPagamentoCliente}
+                          />
                         </div>
                       )}
 
