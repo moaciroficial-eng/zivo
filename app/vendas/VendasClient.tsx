@@ -444,7 +444,7 @@ function TrocaModal({ estoqueItems, fotoMap, clientes, saving, onClose, onConfir
   const resVolta = buscarProdutosTroca(estoqueItems, buscaVolta, false)
   const resSai = buscarProdutosTroca(estoqueItems, buscaSai, true)
   const clientesFiltrados = clienteBusca.trim()
-    ? clientes.filter(c => c.nome.toLowerCase().includes(clienteBusca.toLowerCase())).slice(0, 6)
+    ? clientes.filter(c => normBusca(c.nome).includes(normBusca(clienteBusca))).slice(0, 6)
     : []
 
   const podeConfirmar = voltam.length > 0 && saem.length > 0 && !saving
@@ -697,8 +697,14 @@ export default function VendasClient({
 
   /* ── Cliente autocomplete ── */
 
-  const clientesFiltrados = form.clienteSearch.length >= 1
-    ? clientes.filter(c => c.nome.toLowerCase().includes(form.clienteSearch.toLowerCase())).slice(0, 7)
+  /* Busca sem acento/caixa, por nome ou telefone (só dígitos) */
+  const clientesFiltrados = form.clienteSearch.trim().length >= 1
+    ? clientes.filter(c => {
+        const termo = normBusca(form.clienteSearch)
+        const digitos = form.clienteSearch.replace(/\D/g, '')
+        return normBusca(c.nome).includes(termo)
+          || (digitos.length >= 4 && (c.telefone ?? '').replace(/\D/g, '').includes(digitos))
+      }).slice(0, 7)
     : []
 
   function selectCliente(c: ClienteOption) {
@@ -723,10 +729,24 @@ export default function VendasClient({
     if (!nome) { showToast('Informe o nome do cliente.', 'error'); return }
     setSalvandoCli(true)
     const tel = novoCliTel.replace(/\D/g, '')
+    /* Não duplicar: se já existe cadastro com esse telefone (ou mesmo nome
+       exato, sem acento/caixa), usa o existente em vez de criar outro. */
+    const existente = clientes.find(c =>
+      (tel.length >= 8 && (c.telefone ?? '').replace(/\D/g, '').endsWith(tel.slice(-8)))
+      || normBusca(c.nome) === normBusca(nome))
+    if (existente) {
+      setSalvandoCli(false)
+      selectCliente(existente)
+      setCadastrandoCli(false)
+      showToast('Esse cliente já tinha cadastro — usei o existente.')
+      return
+    }
+    /* select só com colunas básicas: pedir coluna de migration não aplicada
+       fazia o insert criar o cliente e a leitura falhar (duplicava no retry) */
     const { data, error } = await supabase
       .from('clientes')
       .insert({ user_id: user.id, nome, telefone: tel || null })
-      .select('id, nome, telefone, dependentes, saldo_credito, observacoes')
+      .select('id, nome, telefone, observacoes')
       .single()
     setSalvandoCli(false)
     if (error || !data) { showToast(error?.message ?? 'Erro ao cadastrar cliente.', 'error'); return }
