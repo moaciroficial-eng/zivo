@@ -36,7 +36,7 @@ export default async function VendasPage() {
   d.setUTCDate(d.getUTCDate() + 1)
   const tomorrow = d.toISOString().split('T')[0]
 
-  const [{ data: vendas }, { data: clientes }, { data: estoque }, { data: crediarios }, { data: insights }, { data: fotos }, { data: notas }, { data: cfgFiscal }] = await Promise.all([
+  const [{ data: vendas }, clientesRes, { data: estoque }, { data: crediarios }, { data: insights }, { data: fotos }, { data: notas }, { data: cfgFiscal }] = await Promise.all([
     supabase.from('vendas').select('*').eq('user_id', user.id).order('data_venda', { ascending: false }),
     supabase.from('clientes').select('id, nome, telefone, dependentes, saldo_credito, observacoes, origem_lead').eq('user_id', user.id).order('nome'),
     supabase.from('estoque').select('id, nome, marca, cor, codigo_barras, codigo_produto, preco_venda, preco_custo, preco_promocional, promocao_valida_until, status, tamanhos')
@@ -51,6 +51,19 @@ export default async function VendasPage() {
     /* emissão fiscal está ligada? */
     supabase.from('loja_config').select('fiscal_ativo').eq('user_id', user.id).maybeSingle(),
   ])
+
+  /* Clientes da Nova Venda: se a consulta completa falhar (ex.: coluna de
+     migration ainda não aplicada no banco), NÃO pode virar lista vazia em
+     silêncio — era isso que fazia a busca só mostrar "Cadastrar". Cai pra
+     consulta básica (colunas do schema inicial) e registra o erro. */
+  let clientes = clientesRes.data
+  if (clientesRes.error || !clientes) {
+    console.error('[vendas] consulta completa de clientes falhou, usando básica:', clientesRes.error?.message)
+    const basica = await supabase.from('clientes')
+      .select('id, nome, telefone, observacoes').eq('user_id', user.id).order('nome')
+    if (basica.error) console.error('[vendas] consulta básica de clientes falhou:', basica.error.message)
+    clientes = (basica.data ?? []) as typeof clientes
+  }
 
   /* Mapa venda_id → nota fiscal (cupom) */
   const notasPorVenda: Record<string, { status: string; numero: string | null; url_danfe: string | null; mensagem: string | null }> = {}
