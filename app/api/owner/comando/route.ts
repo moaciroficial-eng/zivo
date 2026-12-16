@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { sendWhatsAppMessage, normalizarTelefoneBR } from '@/lib/whatsapp'
@@ -14,7 +15,7 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
 export async function POST(request: NextRequest) {
   /* Endpoint interno — só o webhook (com o secret) pode chamar */
-  if (process.env.WEBHOOK_SECRET && request.headers.get('authorization') !== `Bearer ${process.env.WEBHOOK_SECRET}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.WEBHOOK_SECRET)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 
@@ -227,7 +228,7 @@ Exemplos:
 
   if (resposta) {
     try {
-      const { messageId } = await sendWhatsAppMessage({ phone: ownerPhone, message: resposta, userId })
+      await sendWhatsAppMessage({ phone: ownerPhone, message: resposta, userId })
       /* Salva no histórico do chat.
          Usa a MESMA normalização do webhook (com o 9º dígito) pra a resposta
          cair no mesmo contato "Moca (você)" da mensagem recebida — senão o 9
@@ -243,7 +244,7 @@ Exemplos:
       if (contatoDono?.id) {
         const timestamp = new Date().toISOString()
         await admin.from('whatsapp_mensagens').insert({
-          user_id: userId, contato_id: contatoDono.id, message_id: messageId ?? null,
+          user_id: userId, contato_id: contatoDono.id,
           direcao: 'enviada', tipo: 'texto',
           conteudo: resposta, status: 'enviada', timestamp,
           raw: { origem: 'ia' },

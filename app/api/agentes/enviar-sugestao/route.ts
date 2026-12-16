@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
   const { data: contato } = await admin
     .from('whatsapp_contatos')
     .select('phone, nome')
-    .eq('id', contatoId)
+    .eq('id', contatoId).eq('user_id', user.id)
     .single()
 
   if (!contato?.phone) return NextResponse.json({ ok: false, error: 'Contato sem telefone' }, { status: 400 })
@@ -56,12 +56,14 @@ export async function POST(request: NextRequest) {
 
   /* Marca log como executado */
   if (logId) {
-    await admin.from('agente_logs').update({ acao: `✓ ENVIADO (${resultado.via}) — ${mensagem}` }).eq('id', logId)
+    await admin.from('agente_logs').update({ acao: `✓ ENVIADO (${resultado.via}) — ${mensagem}` }).eq('id', logId).eq('user_id', user.id)
   }
 
   /* Cadência: evita reenviar pro mesmo cliente em poucos dias */
   if (clienteId) {
     try {
+      const { data: clienteDaLoja } = await admin.from('clientes').select('id').eq('id', clienteId).eq('user_id', user.id).maybeSingle()
+      if (!clienteDaLoja) throw new Error('cliente de outra loja')
       await admin.from('inteligencia_acoes').insert({
         user_id: user.id, cliente_id: clienteId, mensagem, enviada_em: new Date().toISOString(),
       })

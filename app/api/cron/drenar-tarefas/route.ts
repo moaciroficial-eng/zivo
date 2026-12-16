@@ -1,4 +1,5 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse } from 'next/server'
 import { varrerConversasPendentes } from '@/lib/agentes/varredura'
 import { lojasAtivas } from '@/lib/loja'
@@ -9,7 +10,7 @@ export const maxDuration = 60
    avancem mesmo se o encadeamento 1-a-1 travar — drena os 'iniciando'
    presos e reprocessa respostas pendentes. Rede de segurança da fila. */
 export async function GET(request: NextRequest) {
-  if (process.env.CRON_SECRET && request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.CRON_SECRET)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

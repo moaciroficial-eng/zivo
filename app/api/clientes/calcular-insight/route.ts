@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
       .order('data_venda', { ascending: true }),
     admin.from('clientes')
       .select('id,nome,tamanho_camiseta,tamanho_calca,tamanho_tenis')
-      .eq('id', clienteId)
+      .eq('id', clienteId).eq('user_id', user.id)
       .single(),
   ])
 

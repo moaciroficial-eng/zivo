@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
   // pega a última mensagem RECEBIDA com message_id (só dá pra marcar essas)
   const { data: msg } = await admin.from('whatsapp_mensagens')
     .select('message_id')
-    .eq('contato_id', contatoId).eq('direcao', 'recebida')
+    .eq('contato_id', contatoId).eq('user_id', user.id).eq('direcao', 'recebida')
     .not('message_id', 'is', null)
     .order('timestamp', { ascending: false })
     .limit(1).maybeSingle()

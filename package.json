@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test tests/seguranca.test.mts tests/busca-produtos.test.mts tests/avatar-funil.test.mts tests/agente-vendas.test.mts tests/fotos-referencia.test.mts tests/crediario.test.mts tests/plano-meta.test.mts tests/audio-transcricao.test.mts tests/agente-vendedor.test.mts tests/ambiente.test.mts",
+    "test": "node --test tests/seguranca.test.mts tests/busca-produtos.test.mts tests/avatar-funil.test.mts tests/agente-vendas.test.mts tests/fotos-referencia.test.mts tests/crediario.test.mts tests/plano-meta.test.mts tests/audio-transcricao.test.mts tests/agente-vendedor.test.mts tests/ambiente.test.mts tests/isolamento-lojas.test.mts",
     "verificar-ambiente": "node scripts/verificar-ambiente.mjs"
   },
   "dependencies": {

@@ -1,11 +1,12 @@
 import { createClient } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse, after } from 'next/server'
 
 export const maxDuration = 15
 
 export async function POST(request: NextRequest) {
   /* Endpoint interno — exige o secret quando configurado */
-  if (process.env.WEBHOOK_SECRET && request.headers.get('authorization') !== `Bearer ${process.env.WEBHOOK_SECRET}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.WEBHOOK_SECRET)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

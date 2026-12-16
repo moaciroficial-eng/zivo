@@ -1,4 +1,5 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { sendWhatsAppMessage, sendWhatsAppImage, humanoAtivoNaConversa, primeiroNome, marcarComoLida } from '@/lib/whatsapp'
@@ -59,7 +60,7 @@ async function buscarEstoque(admin: any, userId: string, produto: string, marca:
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function notificarDono(admin: any, userId: string, ownerPhone: string, mensagem: string) {
   try {
-    const { messageId } = await sendWhatsAppMessage({ phone: ownerPhone, message: mensagem, userId })
+    await sendWhatsAppMessage({ phone: ownerPhone, message: mensagem, userId })
 
     const phone = ownerPhone.startsWith('55') ? ownerPhone : `55${ownerPhone}`
     const { data: contato } = await admin
@@ -67,7 +68,7 @@ async function notificarDono(admin: any, userId: string, ownerPhone: string, men
     if (contato?.id) {
       const timestamp = new Date().toISOString()
       await admin.from('whatsapp_mensagens').insert({
-        user_id: userId, contato_id: contato.id, message_id: messageId ?? null,
+        user_id: userId, contato_id: contato.id,
         direcao: 'enviada', tipo: 'texto',
         conteudo: mensagem, status: 'enviada', timestamp,
         raw: { origem: 'ia' },
@@ -111,8 +112,7 @@ export async function POST(request: NextRequest) {
 }
 
 async function handleAtendimento(request: NextRequest) {
-  const secret = process.env.WEBHOOK_SECRET
-  if (secret && request.headers.get('authorization') !== `Bearer ${secret}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.WEBHOOK_SECRET)) {
     return NextResponse.json({ ok: false }, { status: 401 })
   }
 
