@@ -28,7 +28,7 @@ export default async function LojaConfigPage() {
       .select(colunasBase)
       .eq('user_id', user.id)
       .maybeSingle()
-    if (fallback.data) { config = fallback.data as typeof config; pixDisponivel = false }
+    if (fallback.data) { config = fallback.data as unknown as typeof config; pixDisponivel = false }
   }
 
   /* Token nunca vai inteiro pro navegador: a tela recebe só se existe
