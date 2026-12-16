@@ -12,7 +12,7 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { enviarOferta } from '@/lib/agentes/envio'
 import { getLoja } from '@/lib/loja'
-import { normalizarTelefoneBR, primeiroNome, sendWhatsAppMessage } from '@/lib/whatsapp'
+import { normalizarTelefoneBR, primeiroNome, sendWhatsAppImage, sendWhatsAppMessage } from '@/lib/whatsapp'
 import { audioDoRaw, audioPendente, janela24hAberta, rawComErroTranscricao, rawComTranscricao, validarTranscricao } from '@/lib/audio-transcricao'
 import { montarNfcePayload, type FiscalCfg } from '@/lib/fiscal/nfce'
 import { ambienteDaLoja, consultarNfce, emitirNfce } from '@/lib/fiscal/focus'
@@ -33,6 +33,7 @@ import {
   aberturaPixSegura, comprovanteDaMensagem, estadoPixDoPayload, perguntaConferirPix,
   textoPixConfigurado, travaConfirmacaoPix, validarPixConfig, type PixConfig,
 } from '@/lib/agente-pix'
+import { contemLink, legendaFotoProduto, validarPedidoFotos } from '@/lib/agente-foto'
 import { createHash } from 'node:crypto'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -87,8 +88,31 @@ function produtoPublico(p: ProdutoRow) {
   }
 }
 
+/* Foto da biblioteca por produto (estoque_id → url). Uma foto serve
+   todos os tamanhos da peça. Só fotos da própria loja. */
+async function mapaFotosBiblioteca(admin: Admin, userId: string): Promise<Map<string, string>> {
+  const mapa = new Map<string, string>()
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await admin.from('biblioteca_fotos')
+      .select('url, estoque_ids').eq('user_id', userId).range(de, de + 999)
+    if (error) break
+    const lote = (data ?? []) as { url: string; estoque_ids: string[] | null }[]
+    for (const f of lote) {
+      for (const id of (f.estoque_ids ?? [])) if (f.url && !mapa.has(id)) mapa.set(id, f.url)
+    }
+    if (lote.length < 1000) break
+  }
+  return mapa
+}
+
+function comFoto<T extends { id: string }>(produtos: T[], mapa: Map<string, string>) {
+  return produtos.map(p => ({ ...p, foto_url: mapa.get(p.id) ?? null, tem_foto: mapa.has(p.id) }))
+}
+
 /* Busca produto por referência/código de barras exatos ou por nome
-   tolerante (mesma busca da biblioteca do WhatsApp). Só da loja. */
+   tolerante (mesma busca da biblioteca do WhatsApp). Só da loja.
+   Devolve também foto_url/tem_foto pra Muse escolher peça com foto
+   de verdade (nunca mandar link pro cliente). */
 export async function buscarProdutos(admin: Admin, userId: string, q: string) {
   const termo = q.trim()
   if (!termo) return []
@@ -96,12 +120,12 @@ export async function buscarProdutos(admin: Admin, userId: string, q: string) {
     .eq('user_id', userId).neq('status', 'vendido')
     .or(`codigo_produto.eq.${termo.replace(/[,()]/g, '')},codigo_barras.eq.${termo.replace(/[,()]/g, '')}`)
     .limit(10)
-  if (exatos?.length) return (exatos as ProdutoRow[]).map(produtoPublico)
+  if (exatos?.length) return comFoto((exatos as ProdutoRow[]).map(produtoPublico), await mapaFotosBiblioteca(admin, userId))
 
   const { data, error } = await admin.from('estoque').select(COLUNAS_PRODUTO)
     .eq('user_id', userId).neq('status', 'vendido').limit(2000)
   if (error) throw new Error(error.message)
-  return ((data ?? []) as ProdutoRow[])
+  const achados = ((data ?? []) as ProdutoRow[])
     .map(p => {
       const buscavel = { nome: p.nome, marca: p.marca, cor: p.cor, categoria: p.categoria, tamanhosDisp: (p.tamanhos ?? []).filter(t => Number(t.qtd) > 0).map(t => String(t.tamanho)) }
       const casaRef = !!p.codigo_produto && norm(p.codigo_produto).includes(norm(termo))
@@ -111,6 +135,7 @@ export async function buscarProdutos(admin: Admin, userId: string, q: string) {
     .sort((a, b) => b.pontos - a.pontos)
     .slice(0, 20)
     .map(x => produtoPublico(x.p))
+  return comFoto(achados, await mapaFotosBiblioteca(admin, userId))
 }
 
 export async function buscarClientes(admin: Admin, userId: string, q: string) {
@@ -926,19 +951,39 @@ export async function registrarDecisaoVendedor(ctx: ContextoAgente, id: string, 
    - fechamento Pix só com 'pix_configurado' + rascunho válido: o
      servidor injeta chave/recebedor da configuração e valor exato do
      rascunho (Muse não digita chave nem valor);
-   - sem regra informada vale o fluxo antigo ('dono_aprovou'). */
+   - foto de produto: corpo.fotos {busca?, tamanho?, estoque_ids?,
+     limite?} envia a FOTO de verdade (imagem com legenda curta),
+     buscando no estoque pelo tamanho pedido; link no texto é
+     recusado sempre — cliente recebe texto e imagem, nunca URL;
+   - sem regra informada vale o fluxo antigo ('dono_aprovou'), ou
+     'foto_solicitada' quando o envio é de fotos. */
 export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknown) {
   const c = (corpo ?? {}) as {
     contato_id?: unknown; texto?: unknown; regra?: unknown
-    mensagem_id?: unknown; rascunho_id?: unknown
+    mensagem_id?: unknown; rascunho_id?: unknown; fotos?: unknown
   }
   const contatoId = typeof c.contato_id === 'string' ? c.contato_id : ''
   const texto = typeof c.texto === 'string' ? c.texto.trim() : ''
-  const regraInformada = c.regra ?? 'dono_aprovou'
-  if (!contatoId || (!texto && regraInformada !== 'pix_configurado')) {
-    return NextResponse.json({ ok: false, erro: 'Envie contato_id e texto (texto é opcional só na regra pix_configurado).' }, { status: 422 })
+  const querFotos = c.fotos != null
+  const regraInformada = c.regra ?? (querFotos ? 'foto_solicitada' : 'dono_aprovou')
+  if (!contatoId || (!texto && regraInformada !== 'pix_configurado' && !querFotos)) {
+    return NextResponse.json({ ok: false, erro: 'Envie contato_id e texto (texto é opcional no Pix e no envio de fotos).' }, { status: 422 })
   }
   if (texto.length > 2000) return NextResponse.json({ ok: false, erro: 'Texto longo demais (máx. 2000).' }, { status: 422 })
+  if (texto && contemLink(texto)) {
+    return NextResponse.json(
+      { ok: false, erro: 'Link não vai pro cliente. Mande texto curto e a foto da peça (corpo.fotos), sem URL.' },
+      { status: 422 },
+    )
+  }
+  let pedidoFotos: ReturnType<typeof validarPedidoFotos> | null = null
+  if (querFotos) {
+    if (regraInformada === 'pix_configurado') {
+      return NextResponse.json({ ok: false, erro: 'Foto não combina com fechamento Pix no mesmo envio.' }, { status: 422 })
+    }
+    pedidoFotos = validarPedidoFotos(c.fotos)
+    if (!pedidoFotos.ok) return NextResponse.json({ ok: false, erro: pedidoFotos.erro }, { status: 422 })
+  }
 
   const contato = await contatoAtendimento(ctx, contatoId)
   if (!contato?.phone) return NextResponse.json({ ok: false, erro: 'Contato não encontrado nesta loja.' }, { status: 404 })
@@ -1056,6 +1101,129 @@ export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknow
     if (!autorizacao.ok) {
       return NextResponse.json({ ok: false, erro: autorizacao.erro }, { status: 409 })
     }
+  }
+
+  /* ── Foto de produto de verdade (sem link) ─────────────────────
+     Busca no estoque pelo tamanho pedido, só peça com foto na
+     biblioteca e estoque naquele tamanho, e envia IMAGEM com
+     legenda curta. A URL da foto é só o transporte interno da
+     Meta/Z-API — o cliente recebe a imagem, nunca um link. */
+  if (pedidoFotos?.ok) {
+    const pedido = pedidoFotos.pedido
+    type Candidato = ReturnType<typeof produtoPublico> & { foto_url: string | null; tem_foto: boolean }
+    let candidatos: Candidato[] = []
+    if (pedido.estoqueIds.length) {
+      const { data } = await ctx.admin.from('estoque').select(COLUNAS_PRODUTO)
+        .eq('user_id', ctx.userId).neq('status', 'vendido').in('id', pedido.estoqueIds)
+      const porId = new Map(((data ?? []) as ProdutoRow[]).map(r => [r.id, r]))
+      const ordenados = pedido.estoqueIds.map(id => porId.get(id)).filter(Boolean) as ProdutoRow[]
+      candidatos = comFoto(ordenados.map(produtoPublico), await mapaFotosBiblioteca(ctx.admin, ctx.userId))
+    } else {
+      const termo = [pedido.busca, pedido.tamanho].filter(Boolean).join(' ')
+      candidatos = await buscarProdutos(ctx.admin, ctx.userId, termo) as Candidato[]
+    }
+    const tamanhoDe = (p: Candidato) => pedido.tamanho
+      ? p.tamanhos.find(t => normTamanho(t.tamanho) === normTamanho(pedido.tamanho!) && t.quantidade > 0)
+      : p.tamanhos.find(t => t.quantidade > 0)
+    const noTamanho = candidatos.filter(p => !!tamanhoDe(p))
+    const escolhidas = noTamanho.filter(p => p.foto_url).slice(0, pedido.limite)
+    if (!escolhidas.length) {
+      return NextResponse.json({
+        ok: false,
+        erro: noTamanho.length
+          ? `Achei ${noTamanho.length} peça(s)${pedido.tamanho ? ` no tamanho ${pedido.tamanho}` : ''}, mas nenhuma tem foto na biblioteca. Não mando link: avise o dono ou ofereça outra peça com foto.`
+          : `Nenhuma peça com estoque${pedido.tamanho ? ` no tamanho ${pedido.tamanho}` : ''} pra essa busca. Confira o tamanho/peça antes de prometer foto.`,
+        encontradas: noTamanho.length,
+        sem_foto: noTamanho.filter(p => !p.foto_url).length,
+      }, { status: 404 })
+    }
+
+    const lojaFotos = await getLoja(ctx.admin, ctx.userId).catch(() => null)
+    const enviadas: { estoque_id: string; nome: string; tamanho: string | null; preco: number | null; legenda: string; message_id: string | null }[] = []
+    let ultimaPreview = ''
+    const registrarEnviada = async (tipo: string, conteudo: string, messageId: string | undefined, raw: Record<string, unknown>) => {
+      const ts = new Date().toISOString()
+      await ctx.admin.from('whatsapp_mensagens').insert({
+        user_id: ctx.userId, contato_id: contatoId, message_id: messageId ?? null,
+        direcao: 'enviada', tipo, conteudo, status: 'enviada', timestamp: ts, raw,
+      })
+      ultimaPreview = conteudo
+      return ts
+    }
+    try {
+      if (texto) {
+        const abertura = await sendWhatsAppMessage({
+          phone: contato.phone, message: texto, creds: lojaFotos?.creds, userId: ctx.userId,
+        })
+        await registrarEnviada('texto', texto, abertura.messageId, { origem: 'muse', regra: regraInformada })
+      }
+      for (let i = 0; i < escolhidas.length; i++) {
+        const p = escolhidas[i]
+        const tamanho = tamanhoDe(p)?.tamanho ?? pedido.tamanho
+        const legenda = legendaFotoProduto({ nome: p.nome, marca: p.marca, cor: p.cor, tamanho, preco: p.preco })
+        const r = await sendWhatsAppImage({
+          phone: contato.phone, imageUrl: p.foto_url!, caption: legenda,
+          creds: lojaFotos?.creds, userId: ctx.userId,
+        })
+        await registrarEnviada('imagem', legenda, r.messageId, {
+          origem: 'muse', regra: regraInformada, estoque_id: p.id, tamanho,
+          image: { imageUrl: p.foto_url, caption: legenda, estoque_id: p.id },
+        })
+        enviadas.push({
+          estoque_id: p.id, nome: p.nome, tamanho: tamanho ?? null,
+          preco: p.preco, legenda, message_id: r.messageId ?? null,
+        })
+        if (i < escolhidas.length - 1) await new Promise(res => setTimeout(res, 700))
+      }
+    } catch (e) {
+      if (!enviadas.length && !ultimaPreview) {
+        return NextResponse.json(
+          { ok: false, erro: e instanceof Error ? e.message : 'falha no envio da foto' },
+          { status: 502 },
+        )
+      }
+      /* Envio parcial: o que saiu fica registrado e a conversa não
+         fica pendente; devolve o que foi e o erro do restante. */
+      const tsParcial = new Date().toISOString()
+      await ctx.admin.from('whatsapp_contatos')
+        .update({ ultima_mensagem: ultimaPreview, ultima_mensagem_at: tsParcial })
+        .eq('user_id', ctx.userId).eq('id', contatoId)
+      if (ultimaRecebida) {
+        await ctx.admin.from('whatsapp_mensagens')
+          .update({ raw: rawComEstadoVendedor(ultimaRecebida.raw, 'resolvido', tsParcial) })
+          .eq('user_id', ctx.userId).eq('id', ultimaRecebida.id)
+      }
+      await auditar(ctx, 'whatsapp_fotos_muse_parcial', null, null, {
+        contato_id: contatoId, regra: regraInformada, enviadas: enviadas.length,
+        erro: e instanceof Error ? e.message : 'falha no envio da foto',
+      })
+      return NextResponse.json({
+        ok: false, parcial: true, contato_id: contatoId, regra: regraInformada,
+        fotos_enviadas: enviadas,
+        erro: `Enviei ${enviadas.length} de ${escolhidas.length} fotos e o restante falhou: ${e instanceof Error ? e.message : 'falha no envio'}`,
+      }, { status: 502 })
+    }
+
+    const timestampFotos = new Date().toISOString()
+    await ctx.admin.from('whatsapp_contatos')
+      .update({ ultima_mensagem: ultimaPreview, ultima_mensagem_at: timestampFotos })
+      .eq('user_id', ctx.userId).eq('id', contatoId)
+    if (ultimaRecebida) {
+      await ctx.admin.from('whatsapp_mensagens')
+        .update({ raw: rawComEstadoVendedor(ultimaRecebida.raw, 'resolvido', timestampFotos) })
+        .eq('user_id', ctx.userId).eq('id', ultimaRecebida.id)
+    }
+    await auditar(ctx, 'whatsapp_fotos_muse', null, null, {
+      contato_id: contatoId, regra: regraInformada,
+      mensagem_id: ultimaRecebida?.id ?? null,
+      busca: pedido.busca, tamanho: pedido.tamanho,
+      estoque_ids: enviadas.map(f => f.estoque_id),
+    })
+    return NextResponse.json({
+      ok: true, contato_id: contatoId, regra: regraInformada,
+      fotos_enviadas: enviadas,
+      sem_foto: noTamanho.filter(p => !p.foto_url).length,
+    })
   }
 
   const loja = await getLoja(ctx.admin, ctx.userId).catch(() => null)
