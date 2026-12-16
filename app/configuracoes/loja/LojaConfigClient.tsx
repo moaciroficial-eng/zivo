@@ -21,6 +21,11 @@ type Config = {
   meta_token_configurado: boolean
   meta_token_mascara: string | null
   anotacoes_dono: string | null
+  pix_chave?: string | null
+  pix_nome_recebedor?: string | null
+  pix_tipo?: string | null
+  pix_ativo?: boolean | null
+  pix_disponivel?: boolean
 }
 
 function Toggle({ checked, onChange, label, desc }: { checked: boolean; onChange: (v: boolean) => void; label: string; desc: string }) {
@@ -63,6 +68,13 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
   const [vendeTenis, setVendeTenis]     = useState(config?.vende_tenis ?? true)
   const [vendeFeminino, setVendeFeminino] = useState(config?.vende_feminino ?? false)
   const [anotacoes, setAnotacoes]       = useState(config?.anotacoes_dono ?? '')
+  /* Pix da loja pro fechamento do agente vendedor: quem preenche é o
+     dono, aqui. A Muse nunca digita a chave — o servidor injeta. */
+  const [pixChave, setPixChave]         = useState(config?.pix_chave ?? '')
+  const [pixRecebedor, setPixRecebedor] = useState(config?.pix_nome_recebedor ?? '')
+  const [pixTipo, setPixTipo]           = useState(config?.pix_tipo ?? 'cnpj')
+  const [pixAtivo, setPixAtivo]         = useState(config?.pix_ativo ?? false)
+  const pixDisponivel = config?.pix_disponivel !== false
 
   // Conexão WhatsApp (Meta Cloud API)
   const [usaMeta, setUsaMeta]           = useState(config?.whatsapp_provider === 'meta')
@@ -86,9 +98,7 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
 
   async function salvar() {
     setSaving(true)
-    const { error } = await supabase
-      .from('loja_config')
-      .upsert({
+    const dadosBase = {
         user_id: user.id,
         nome_loja: nomeLoja || null,
         horario: horario || null,
@@ -109,9 +119,22 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
         ...(usaMeta && metaToken.trim() && !metaToken.trim().startsWith('••••')
           ? { meta_access_token: metaToken.trim() }
           : {}),
-      }, { onConflict: 'user_id' })
+    }
+    let { error } = await supabase.from('loja_config').upsert({
+      ...dadosBase,
+      pix_chave: pixChave.trim() || null,
+      pix_nome_recebedor: pixRecebedor.trim() || null,
+      pix_tipo: pixTipo,
+      pix_ativo: pixAtivo,
+    }, { onConflict: 'user_id' })
+    let pixNaoSalvou = false
+    if (error && /pix_/.test(error.message)) {
+      pixNaoSalvou = true
+      ;({ error } = await supabase.from('loja_config').upsert(dadosBase, { onConflict: 'user_id' }))
+    }
     setSaving(false)
     if (error) showToast('Erro ao salvar: ' + error.message, false)
+    else if (pixNaoSalvou) showToast('Salvei o resto, mas o Pix ainda não grava: falta a migration do fechamento Pix.', false)
     else showToast('Configurações salvas!')
   }
 
@@ -289,6 +312,48 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
             </div>
             <p className="text-xs text-zinc-600 mt-1">Enviado automaticamente 1 dia antes e no dia do aniversário.</p>
           </div>
+        </div>
+
+        {/* Pix da loja (fechamento do agente vendedor) */}
+        <div className="bg-zinc-900/50 border border-zinc-800/60 rounded-2xl p-5 space-y-4">
+          <h2 className="text-sm font-semibold text-zinc-300 flex items-center gap-2">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#00D4AA]" />
+            Pix da Loja
+          </h2>
+          <p className="text-xs text-zinc-500">
+            É esta chave que o agente manda pro cliente fechar a compra, com o valor exato da venda.
+            Preencha você mesmo e confira o nome do recebedor exatamente como aparece no banco —
+            é esse nome que o cliente vai conferir antes de pagar.
+          </p>
+          {!pixDisponivel && (
+            <p className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+              Ainda não grava: falta aplicar a migration do fechamento Pix. Pode olhar a tela, mas não salve teste aqui — este preview usa o banco real da loja.
+            </p>
+          )}
+          <div>
+            <label className={labelClass}>Tipo da chave</label>
+            <select className={inputClass} value={pixTipo} onChange={e => setPixTipo(e.target.value)}>
+              <option value="cnpj">CNPJ</option>
+              <option value="cpf">CPF</option>
+              <option value="telefone">Telefone</option>
+              <option value="email">E-mail</option>
+              <option value="aleatoria">Chave aleatória</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelClass}>Chave Pix</label>
+            <input className={inputClass} value={pixChave} onChange={e => setPixChave(e.target.value)} placeholder="Cole a chave Pix da loja" autoComplete="off" />
+          </div>
+          <div>
+            <label className={labelClass}>Nome do recebedor (como aparece no banco)</label>
+            <input className={inputClass} value={pixRecebedor} onChange={e => setPixRecebedor(e.target.value)} placeholder="Exatamente como o cliente vê ao pagar" />
+          </div>
+          <Toggle
+            checked={pixAtivo}
+            onChange={setPixAtivo}
+            label="Pix ativo pro agente fechar venda"
+            desc="Desligado, o agente não manda chave nenhuma e chama você"
+          />
         </div>
 
         {/* WhatsApp (Meta Cloud API) */}

@@ -13,6 +13,10 @@
 
 export type TipoAtendimento = 'basico' | 'venda' | 'precisa_dono' | 'encerrado'
 
+export type CategoriaDono =
+  | 'reserva' | 'desconto' | 'fechamento_pix' | 'comprovante'
+  | 'crediario' | 'troca' | 'pagamento' | 'entrega' | 'condicional'
+
 export type Classificacao = {
   tipo: TipoAtendimento
   /* true = Muse NÃO responde o cliente antes de perguntar ao dono. */
@@ -20,6 +24,7 @@ export type Classificacao = {
   motivo: string
   /* Pergunta pronta pro dono, quando precisa_dono. */
   pergunta_pro_dono: string | null
+  categoria?: CategoriaDono | null
 }
 
 /* Regras aprovadas pelo dono que autorizam envio sem perguntar de novo.
@@ -29,6 +34,7 @@ export const REGRAS_ENVIO = [
   'estoque_confirmado',  // peça/tamanho conferidos no estoque do Terny
   'preco_cadastro',      // preço exatamente como está cadastrado
   'foto_solicitada',     // cliente pediu foto e a foto é da peça real
+  'pix_configurado',     // servidor injeta chave+recebedor+valor do rascunho
   'dono_aprovou',        // dono viu o texto/contexto e aprovou
 ] as const
 export type RegraEnvio = (typeof REGRAS_ENVIO)[number]
@@ -51,51 +57,143 @@ function ehEncerramento(texto: string): boolean {
 
 /* Assuntos que são decisão/conhecimento do dono: a Muse não inventa.
    Cada um com o motivo em português simples pra pergunta ao dono. */
-const PRECISA_DONO: { padrao: RegExp; motivo: string }[] = [
-  { padrao: /\b(reservad|separad|guardad|separou|guardou|reservou|deixou separad|ta separad|esta separad)/, motivo: 'pergunta de reserva/peça separada — só o dono sabe se está separada de verdade' },
-  { padrao: /\b(desconto maior|faz por|consegue por|baixa o preco|melhor preco|ultimo preco|faz \d|por \d+\s*(reais|conto)?\s*\?)/, motivo: 'negociação de preço fora do cadastro — desconto é decisão do dono' },
-  { padrao: /\b(fiado|crediario|na conta|pago depois|pagar depois|parcela no carne|carne)/, motivo: 'crediário/fiado — crédito é decisão do dono' },
-  { padrao: /\b(reclam|defeito|rasgou|descostur|veio errado|trocar|troca|devolver|devolucao|nao serviu|ficou (grande|pequeno|apertado|largo))/, motivo: 'troca/defeito/reclamação — dono decide como resolver' },
-  { padrao: /\b(ja paguei|paguei|fiz o pix|mandei o pix|comprovante|transferi)/, motivo: 'cliente diz que já pagou — dono confirma o recebimento antes de liberar' },
-  { padrao: /\b(entrega|entregar|frete|manda pra|envia pra|motoboy|correio)/, motivo: 'entrega/frete — prazo e custo o dono confirma' },
-  { padrao: /\b(condicional|levar pra provar|provar em casa|leva pra casa)/, motivo: 'condicional — dono decide se libera peça pra provar' },
+const PRECISA_DONO: { padrao: RegExp; motivo: string; categoria: CategoriaDono }[] = [
+  { padrao: /\b(reservad|separad|guardad|separou|guardou|reservou|deixou separad|ta separad|esta separad|separa (essa|esta|a|o|pra|para)|guarda (essa|esta|a|o|pra|para)|reserva (essa|esta|a|o|pra|para))/, motivo: 'reserva/peça separada — só o dono sabe se está separada de verdade', categoria: 'reserva' },
+  /* Desconto/valor: qualquer negociação trava e chama o dono ANTES de
+     responder. Inclui as frases reais que escapavam da primeira versão. */
+  { padrao: /(desconto|faz por|consegue por|consegue (melhorar|baixar|fazer)|melhorar (esse|o) valor|diminuir (esse|o) valor|baixar (o preco|esse valor|um pouco)|baixa o preco|melhor preco|ultimo preco|mais barato|ta caro|esta caro|muito caro|sai por quanto|quanto sai|quanto fica (no pix|a vista)|preco (no pix|a vista)|valor (no pix|a vista)|a vista (sai|fica|faz)|no pix (sai|fica|faz|tem desconto)|faz \d|por \d+\s*(reais|conto)?\s*\?|aceita \d|topa \d|fecha (em|por) \d|fecho (em|por) \d|\d+\s*(eu levo|eu fecho|eu pago|te pago|a vista|no pix)|te pago \d|pago \d+ agora|se fizer \d|se deixar por \d|deixa por \d|arruma um desconto|da um desconto|tem como melhorar|nao faz (mais barato|um preco))/, motivo: 'negociação de preço/desconto — pergunta de valor manda pro dono antes de responder', categoria: 'desconto' },
+  /* Fechamento/Pix: cliente quer fechar e pede a chave. Não é a Muse
+     digitando chave: só sai pela regra pix_configurado, com o servidor
+     injetando chave da configuração + valor exato do rascunho. */
+  { padrao: /(manda (a chave|o pix|a chave pix)|passa (a chave|o pix)|quero fechar|vou fechar|fechar (a compra|o pedido)|quero (essa|esta|levar)|vou levar|pode separar|separa pra mim|me passa o pix|qual (a chave|o pix)|chave pix)/, motivo: 'cliente quer fechar/pediu o Pix — fechamento só pela regra pix_configurado, com chave da configuração e valor do rascunho', categoria: 'fechamento_pix' },
+  { padrao: /\b(fiado|crediario|na conta|pago depois|pagar depois|parcela no carne|carne)/, motivo: 'crediário/fiado — crédito é decisão do dono', categoria: 'crediario' },
+  { padrao: /\b(reclam|defeito|rasgou|descostur|veio errado|trocar|troca|devolver|devolucao|nao serviu|ficou (grande|pequeno|apertado|largo))/, motivo: 'troca/defeito/reclamação — dono decide como resolver', categoria: 'troca' },
+  { padrao: /\b(ja paguei|paguei|fiz o pix|mandei o pix|comprovante|transferi|acabei de pagar|pagamento feito)/, motivo: 'cliente diz que já pagou — dono confere se caiu na conta antes de confirmar a venda', categoria: 'pagamento' },
+  { padrao: /\b(entrega|entregar|frete|manda pra|envia pra|motoboy|correio)/, motivo: 'entrega/frete — prazo e custo o dono confirma', categoria: 'entrega' },
+  { padrao: /\b(condicional|levar pra provar|provar em casa|leva pra casa)/, motivo: 'condicional — dono decide se libera peça pra provar', categoria: 'condicional' },
 ]
 
-export function classificarMensagem(textoBruto: string | null | undefined): Classificacao {
+export type OpcoesClassificacao = {
+  tipoMensagem?: string | null
+  /* true quando a conversa está em fechamento (Pix enviado, rascunho
+     aguardando comprovante, cliente disse que pagou): imagem/documento
+     sem legenda vira comprovante provável e precisa do dono conferir. */
+  contextoFechamento?: boolean
+}
+
+export function classificarMensagem(textoBruto: string | null | undefined, opts: OpcoesClassificacao = {}): Classificacao {
   const texto = norm(textoBruto ?? '')
+  const ehMidia = opts.tipoMensagem === 'imagem' || opts.tipoMensagem === 'image'
+    || opts.tipoMensagem === 'documento' || opts.tipoMensagem === 'document'
+  if (ehMidia && opts.contextoFechamento) {
+    return {
+      tipo: 'precisa_dono', precisa_dono: true, categoria: 'comprovante',
+      motivo: 'imagem/documento em contexto de fechamento — provável comprovante; dono confere se o Pix caiu antes de confirmar a venda',
+      pergunta_pro_dono: 'Cliente mandou imagem/documento no fechamento (provável comprovante). Confere se o Pix caiu na conta? Só confirmo a venda depois do seu sim.',
+    }
+  }
   if (!texto) {
-    return { tipo: 'venda', precisa_dono: false, motivo: 'mensagem sem texto legível (foto/figurinha) — Muse lê o contexto e conduz', pergunta_pro_dono: null }
+    return { tipo: 'venda', precisa_dono: false, categoria: null, motivo: 'mensagem sem texto legível (foto/figurinha) — Muse lê o contexto e conduz', pergunta_pro_dono: null }
   }
   for (const regra of PRECISA_DONO) {
     if (regra.padrao.test(texto)) {
       return {
         tipo: 'precisa_dono',
         precisa_dono: true,
+        categoria: regra.categoria,
         motivo: regra.motivo,
         pergunta_pro_dono: `Cliente perguntou: "${(textoBruto ?? '').trim()}" — ${regra.motivo}. Como respondo?`,
       }
     }
   }
   if (ehEncerramento(texto)) {
-    return { tipo: 'encerrado', precisa_dono: false, motivo: 'cliente encerrou (agradeceu/confirmou) — nada pendente, não chamar de novo', pergunta_pro_dono: null }
+    return { tipo: 'encerrado', precisa_dono: false, categoria: null, motivo: 'cliente encerrou (agradeceu/confirmou) — nada pendente, não chamar de novo', pergunta_pro_dono: null }
   }
   if (SAUDACAO_PURA.test(texto)) {
-    return { tipo: 'basico', precisa_dono: false, motivo: 'só saudação — responde curto e natural, sem inventar nada', pergunta_pro_dono: null }
+    return { tipo: 'basico', precisa_dono: false, categoria: null, motivo: 'só saudação — responde curto e natural, sem inventar nada', pergunta_pro_dono: null }
   }
   return {
     tipo: 'venda',
     precisa_dono: false,
+    categoria: null,
     motivo: 'pergunta de venda — Muse conduz com estoque e preço reais do Terny, no tom curto do dono',
     pergunta_pro_dono: null,
   }
 }
 
+/* Janela do cliente desde a última resposta da loja: classifica TODAS
+   as mensagens dessa janela, não só a última. Se qualquer uma precisa
+   do dono (desconto na primeira, "manda foto" depois), trava. Imagem/
+   documento na janela com contexto de fechamento = comprovante. */
+export function classificarJanelaCliente(
+  mensagens: { texto?: string | null; tipo?: string | null }[],
+  opts: OpcoesClassificacao = {},
+): Classificacao {
+  let primeiraVenda: Classificacao | null = null
+  for (const m of mensagens) {
+    const c = classificarMensagem(m.texto, { tipoMensagem: m.tipo, contextoFechamento: opts.contextoFechamento })
+    if (c.precisa_dono) return c
+    if (!primeiraVenda && c.tipo === 'venda') primeiraVenda = c
+  }
+  if (primeiraVenda) return primeiraVenda
+  const ultima = mensagens[mensagens.length - 1]
+  return classificarMensagem(ultima?.texto, { tipoMensagem: ultima?.tipo, contextoFechamento: opts.contextoFechamento })
+}
+
+/* Origem de uma mensagem enviada: 'humano' quando o dono digitou na
+   tela (raw.origem='humano' ou, nas antigas, sem origem nenhuma);
+   'muse'/'automatico' quando foi agente/porteiro/oferta. */
+export function origemMensagem(m: { direcao?: string | null; raw?: unknown }): 'cliente' | 'humano' | 'muse' | 'automatico' {
+  if (m.direcao === 'recebida') return 'cliente'
+  const raw = (m.raw ?? {}) as Record<string, unknown>
+  const origem = typeof raw.origem === 'string' ? raw.origem : null
+  if (origem === 'muse') return 'muse'
+  if (origem === 'humano') return 'humano'
+  if (origem) return 'automatico'
+  return 'humano'
+}
+
+/* Humano assumiu na prática: mensagem manual do dono nas últimas 12h
+   (mesmo sem apertar Assumir) e o cliente respondeu depois — o agente
+   para igual. Se o dono devolveu pra Muse depois da mensagem manual,
+   a devolução vale e o manual antigo não trava mais. */
+export function humanoManualRecente(
+  mensagens: { direcao?: string | null; raw?: unknown; timestamp?: string | null }[],
+  agoraMs: number,
+  devolvidoEm?: string | null,
+): boolean {
+  const limite = agoraMs - 12 * 60 * 60 * 1000
+  const devolvidoMs = devolvidoEm ? new Date(devolvidoEm).getTime() : NaN
+  return mensagens.some(m => {
+    if (m.direcao !== 'enviada' || origemMensagem(m) !== 'humano') return false
+    const t = m.timestamp ? new Date(m.timestamp).getTime() : NaN
+    if (!Number.isFinite(t) || t < limite) return false
+    if (Number.isFinite(devolvidoMs) && t <= devolvidoMs) return false
+    return true
+  })
+}
+
 /* Trava de envio: o que precisa do dono só sai com 'dono_aprovou'.
    Saudação só com regra de saudação; venda com estoque/preço/foto
    conferidos ou dono aprovou. Sem regra válida, não envia. */
-export function envioAutorizado(classificacao: Classificacao, regra: unknown): { ok: true; regra: RegraEnvio } | { ok: false; erro: string } {
+export function envioAutorizado(
+  classificacao: Classificacao, regra: unknown,
+  opts: { pixRascunhoOk?: boolean; pixDescontoAprovado?: boolean } = {},
+): { ok: true; regra: RegraEnvio } | { ok: false; erro: string } {
   if (!regraEnvioValida(regra)) {
     return { ok: false, erro: `Envio sem regra aprovada. Informe regra: ${REGRAS_ENVIO.join(', ')}.` }
+  }
+  if (regra === 'pix_configurado') {
+    /* Fechamento pelo Pix só com rascunho válido conferido no servidor
+       (contato, total, sem desconto não aprovado, chave configurada).
+       Desconto negociado continua precisando do dono antes. */
+    if (!opts.pixRascunhoOk) {
+      return { ok: false, erro: "Regra 'pix_configurado' exige rascunho de venda Pix válido desta conversa (servidor injeta chave, recebedor e valor exato)." }
+    }
+    if (classificacao.categoria === 'desconto' && !opts.pixDescontoAprovado) {
+      return { ok: false, erro: `Cliente negociando valor (${classificacao.motivo}). Pergunte ao dono antes; desconto aprovado entra no rascunho com dono_aprovou_desconto.` }
+    }
+    return { ok: true, regra }
   }
   if (classificacao.precisa_dono && regra !== 'dono_aprovou') {
     return { ok: false, erro: `Isso precisa do dono antes de responder o cliente (${classificacao.motivo}). Pergunte a ele e envie com regra 'dono_aprovou'.` }

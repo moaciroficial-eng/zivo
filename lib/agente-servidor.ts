@@ -25,9 +25,15 @@ import {
 } from '@/lib/agente-vendas'
 import { erroSemColunaReferencias, parseReferencias } from '@/lib/fotos-referencia'
 import {
-  classificarMensagem, conversaPendente, envioAutorizado, estadoVendedor,
+  classificarJanelaCliente, conversaPendente, envioAutorizado,
+  estadoVendedor, humanoManualRecente, origemMensagem,
   rawComEstadoVendedor, type EstadoVendedor,
 } from '@/lib/agente-vendedor'
+import {
+  aberturaPixSegura, comprovanteDaMensagem, estadoPixDoPayload, perguntaConferirPix,
+  textoPixConfigurado, travaConfirmacaoPix, validarPixConfig, type PixConfig,
+} from '@/lib/agente-pix'
+import { createHash } from 'node:crypto'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = any
@@ -198,6 +204,25 @@ export async function criarRascunho(ctx: ContextoAgente, e: RascunhoEntrada) {
   const res = await resolverItens(ctx.admin, ctx.userId, e)
   if ('erro' in res) return NextResponse.json({ ok: false, erro: res.erro, candidatos: res.candidatos }, { status: 422 })
 
+  const origem = e.origem?.trim() || (e.contato_id ? 'whatsapp_muse' : 'foto-etiquetas')
+  if (origem === 'whatsapp_muse' && !e.contato_id) {
+    return NextResponse.json({ ok: false, erro: 'Venda do agente no WhatsApp exige contato_id da conversa.' }, { status: 422 })
+  }
+  if (e.contato_id) {
+    const { data: contatoVenda } = await ctx.admin.from('whatsapp_contatos')
+      .select('id').eq('user_id', ctx.userId).eq('id', e.contato_id).maybeSingle()
+    if (!contatoVenda) return NextResponse.json({ ok: false, erro: 'Contato da conversa não encontrado nesta loja.' }, { status: 422 })
+  }
+  /* Desconto/preço abaixo do cadastro em venda do WhatsApp é decisão
+     do dono: sem o registro dono_aprovou_desconto, o rascunho nem nasce. */
+  const temDescontoNaoCadastro = res.itens.some(i =>
+    i.desconto_percentual > 0 || (i.preco_cadastro != null && i.preco_unitario < i.preco_cadastro - 0.005))
+  if (origem === 'whatsapp_muse' && temDescontoNaoCadastro && !e.dono_aprovou_desconto) {
+    return NextResponse.json({
+      ok: false,
+      erro: 'Desconto/preço abaixo do cadastro precisa do dono antes: pergunte a ele e, com o sim, crie o rascunho com dono_aprovou_desconto=true.',
+    }, { status: 409 })
+  }
   const avisos = avisosItens(res.itens)
   if (cli.novo) avisos.push('Cliente ainda não cadastrado: será cadastrado na confirmação.')
   const normalizado: RascunhoNormalizado = {
@@ -211,7 +236,10 @@ export async function criarRascunho(ctx: ContextoAgente, e: RascunhoEntrada) {
     nota_fiscal: e.nota_fiscal ?? false,
     cpf_nota: e.cpf_nota?.replace(/\D/g, '') || null,
     observacao: e.observacao?.trim() || null,
-    origem: e.origem?.trim() || 'foto-etiquetas',
+    origem,
+    contato_id: e.contato_id ?? null,
+    dono_aprovou_desconto: !!e.dono_aprovou_desconto,
+    pix_estado: e.forma_pagamento === 'pix' && origem === 'whatsapp_muse' ? 'aguardando_envio_pix' : null,
     total: totalItens(res.itens), avisos,
   }
   if (normalizado.forma_pagamento === 'crediario' && normalizado.entrada >= normalizado.total) {
@@ -220,10 +248,23 @@ export async function criarRascunho(ctx: ContextoAgente, e: RascunhoEntrada) {
   const resumo = resumoRascunho(normalizado)
   const payload = { ...normalizado, cliente_telefone: cli.cliente.telefone ?? e.cliente_telefone ?? null }
 
-  const { data, error } = await ctx.admin.from('agente_venda_rascunhos').insert({
+  const linhaBase = {
     user_id: ctx.userId, payload, resumo, avisos,
     chave_idempotencia: e.chave_idempotencia?.trim() || null,
+  }
+  let { data, error } = await ctx.admin.from('agente_venda_rascunhos').insert({
+    ...linhaBase,
+    contato_id: normalizado.contato_id, origem: normalizado.origem,
+    pix_estado: normalizado.pix_estado,
+    pix_valor_esperado: normalizado.forma_pagamento === 'pix' ? normalizado.total : null,
   }).select('id, status, criado_em, expira_em').single()
+  if (error && /(contato_id|origem|pix_estado|pix_valor_esperado)/.test(error.message)
+      && /(does not exist|schema cache|column)/.test(error.message)) {
+    /* Preview compartilha o banco de produção sem a migration: o
+       estado do Pix vive no payload e nada quebra. */
+    ;({ data, error } = await ctx.admin.from('agente_venda_rascunhos').insert(linhaBase)
+      .select('id, status, criado_em, expira_em').single())
+  }
   if (error) {
     if (error.code === '23505' && e.chave_idempotencia) {
       const { data: existente } = await ctx.admin.from('agente_venda_rascunhos')
@@ -234,7 +275,11 @@ export async function criarRascunho(ctx: ContextoAgente, e: RascunhoEntrada) {
     const pendente = /agente_venda_rascunhos/.test(error.message) && /(does not exist|schema cache)/.test(error.message)
     return NextResponse.json({ ok: false, erro: pendente ? MIGRACAO_PENDENTE : error.message }, { status: pendente ? 503 : 500 })
   }
-  await auditar(ctx, 'rascunho_criado', data.id, null, { origem: normalizado.origem, total: normalizado.total })
+  await auditar(ctx, 'rascunho_criado', data.id, null, {
+    origem: normalizado.origem, contato_id: normalizado.contato_id,
+    total: normalizado.total, forma_pagamento: normalizado.forma_pagamento,
+    dono_aprovou_desconto: normalizado.dono_aprovou_desconto,
+  })
   return NextResponse.json({ ok: true, rascunho: { ...data, resumo, avisos, total: normalizado.total } })
 }
 
@@ -246,11 +291,27 @@ async function auditar(ctx: ContextoAgente, acao: string, rascunhoId: string | n
 
 export async function consultarRascunho(ctx: ContextoAgente, id: string) {
   const { data, error } = await ctx.admin.from('agente_venda_rascunhos')
-    .select('id, status, resumo, avisos, venda_id, resultado, criado_em, confirmado_em, expira_em')
+    .select('*')
     .eq('user_id', ctx.userId).eq('id', id).maybeSingle()
   if (error) return NextResponse.json({ ok: false, erro: MIGRACAO_PENDENTE }, { status: 503 })
   if (!data) return NextResponse.json({ ok: false, erro: 'Rascunho não encontrado nesta loja.' }, { status: 404 })
-  return NextResponse.json({ ok: true, rascunho: data })
+  const payload = (data.payload ?? {}) as Record<string, unknown>
+  return NextResponse.json({
+    ok: true,
+    rascunho: {
+      id: data.id, status: data.status, resumo: data.resumo, avisos: data.avisos,
+      venda_id: data.venda_id, resultado: data.resultado,
+      criado_em: data.criado_em, confirmado_em: data.confirmado_em, expira_em: data.expira_em,
+      origem: data.origem ?? payload.origem ?? null,
+      contato_id: data.contato_id ?? payload.contato_id ?? null,
+      pix_estado: estadoPixDoPayload(payload, data.pix_estado),
+      pix_valor_esperado: data.pix_valor_esperado ?? payload.total ?? null,
+      pix_valor_lido: data.pix_valor_lido ?? payload.pix_valor_lido ?? null,
+      pix_comprovante_mensagem_id: data.pix_comprovante_mensagem_id ?? payload.pix_comprovante_mensagem_id ?? null,
+      pix_comprovante_url: data.pix_comprovante_url ?? payload.pix_comprovante_url ?? null,
+      pix_dono_conferiu_em: data.pix_dono_conferiu_em ?? payload.pix_dono_conferiu_em ?? null,
+    },
+  })
 }
 
 /* Pós-venda depois da transação: agradecimento e nota fiscal.
@@ -341,10 +402,17 @@ async function emitirNota(ctx: ContextoAgente, vendaId: string): Promise<string>
 
 export async function confirmarRascunho(ctx: ContextoAgente, id: string) {
   const { data: rascunho, error: erroLeitura } = await ctx.admin.from('agente_venda_rascunhos')
-    .select('id, status, payload, resumo, venda_id, resultado')
+    .select('*')
     .eq('user_id', ctx.userId).eq('id', id).maybeSingle()
   if (erroLeitura) return NextResponse.json({ ok: false, erro: MIGRACAO_PENDENTE }, { status: 503 })
   if (!rascunho) return NextResponse.json({ ok: false, erro: 'Rascunho não encontrado nesta loja.' }, { status: 404 })
+
+  /* Trava do fechamento Pix: comprovante não confirma venda. Só o
+     registro explícito do dono conferindo a conta libera. */
+  const travaPix = travaConfirmacaoPix(rascunho.payload, rascunho.pix_estado)
+  if (!travaPix.ok && rascunho.status !== 'confirmado') {
+    return NextResponse.json({ ok: false, erro: travaPix.erro, pix_estado: travaPix.estado }, { status: 409 })
+  }
 
   const { data, error } = await ctx.admin.rpc('confirmar_agente_venda', {
     p_user_id: ctx.userId, p_rascunho_id: id,
@@ -358,8 +426,20 @@ export async function confirmarRascunho(ctx: ContextoAgente, id: string) {
   }
   const vendaId = (data as { venda_id: string }).venda_id
   const repetido = !!(data as { repetido?: boolean }).repetido
+  /* Origem/contato na venda pra mensurar venda da inteligência.
+     Tolerante: sem a migration as colunas não existem e ignora. */
+  await ctx.admin.from('vendas').update({
+    origem: rascunho.payload?.origem ?? rascunho.origem ?? null,
+    contato_id: rascunho.payload?.contato_id ?? rascunho.contato_id ?? null,
+  }).eq('user_id', ctx.userId).eq('id', vendaId).then(() => {}, () => {})
   const resultado = await posVenda(ctx, id, vendaId, rascunho.payload, rascunho.resultado ?? {})
-  await auditar(ctx, repetido ? 'confirmacao_repetida' : 'venda_confirmada', id, vendaId, { resultado })
+  await auditar(ctx, repetido ? 'confirmacao_repetida' : 'venda_confirmada', id, vendaId, {
+    resultado,
+    origem: rascunho.payload?.origem ?? null,
+    contato_id: rascunho.payload?.contato_id ?? null,
+    pix_comprovante_mensagem_id: rascunho.payload?.pix_comprovante_mensagem_id ?? null,
+    pix_dono_conferiu_em: rascunho.payload?.pix_dono_conferiu_em ?? null,
+  })
   return NextResponse.json({
     ok: true, repetido, venda_id: vendaId, resumo: rascunho.resumo, resultado,
   })
@@ -608,6 +688,80 @@ function textoDaMensagem(m: { tipo?: string | null; conteudo?: string | null; ra
   return m.conteudo ?? ''
 }
 
+/* Contato com estado de atendimento (Assumir conversa). Tolerante:
+   preview compartilha o banco de produção sem a migration — sem as
+   colunas, degrada pra modo 'muse' e a fila/tela não quebram. */
+async function contatoAtendimento(ctx: ContextoAgente, contatoId: string) {
+  const base = 'id, nome, phone, cliente_id'
+  let { data, error } = await ctx.admin.from('whatsapp_contatos')
+    .select(`${base}, atendimento_modo, atendimento_assumido_em, atendimento_devolvido_em`)
+    .eq('user_id', ctx.userId).eq('id', contatoId).maybeSingle()
+  let disponivel = true
+  if (error && /atendimento_/.test(error.message)) {
+    disponivel = false
+    ;({ data, error } = await ctx.admin.from('whatsapp_contatos')
+      .select(base).eq('user_id', ctx.userId).eq('id', contatoId).maybeSingle())
+  }
+  if (!data) return null
+  return {
+    ...data,
+    atendimento_modo: data.atendimento_modo === 'humano' ? 'humano' : 'muse',
+    atendimento_assumido_em: data.atendimento_assumido_em ?? null,
+    atendimento_devolvido_em: data.atendimento_devolvido_em ?? null,
+    atendimento_disponivel: disponivel,
+  }
+}
+
+/* Rascunho Pix aberto desta conversa (estado vive no payload, então
+   funciona antes e depois da migration). */
+async function rascunhoPixAberto(ctx: ContextoAgente, contatoId: string) {
+  const { data } = await ctx.admin.from('agente_venda_rascunhos')
+    .select('id, status, payload, resumo, criado_em')
+    .eq('user_id', ctx.userId).eq('status', 'aguardando_confirmacao')
+    .order('criado_em', { ascending: false }).limit(30)
+  for (const r of (data ?? []) as Record<string, unknown>[]) {
+    const payload = (r.payload ?? {}) as Record<string, unknown>
+    if (payload.contato_id === contatoId && payload.forma_pagamento === 'pix') {
+      return { id: r.id as string, payload, estado: estadoPixDoPayload(payload) }
+    }
+  }
+  return null
+}
+
+async function lerRascunho(ctx: ContextoAgente, id: string) {
+  const { data } = await ctx.admin.from('agente_venda_rascunhos')
+    .select('*').eq('user_id', ctx.userId).eq('id', id).maybeSingle()
+  return data as Record<string, unknown> | null
+}
+
+/* Atualiza estado do Pix no payload e, se a migration já entrou, nas
+   colunas. Sem coluna, só payload — nunca quebra. */
+async function atualizarRascunhoPix(
+  ctx: ContextoAgente, id: string,
+  patchPayload: Record<string, unknown>, patchColunas: Record<string, unknown>,
+) {
+  const atual = await lerRascunho(ctx, id)
+  if (!atual) return null
+  const payload = { ...((atual.payload ?? {}) as Record<string, unknown>), ...patchPayload }
+  let { error } = await ctx.admin.from('agente_venda_rascunhos')
+    .update({ payload, ...patchColunas }).eq('user_id', ctx.userId).eq('id', id)
+  if (error && /(pix_|contato_id|origem)/.test(error.message)
+      && /(does not exist|schema cache|column)/.test(error.message)) {
+    ;({ error } = await ctx.admin.from('agente_venda_rascunhos')
+      .update({ payload }).eq('user_id', ctx.userId).eq('id', id))
+  }
+  if (error) throw new Error(error.message)
+  return payload
+}
+
+async function pixConfigLoja(ctx: ContextoAgente): Promise<PixConfig | null> {
+  const { data, error } = await ctx.admin.from('loja_config')
+    .select('pix_chave, pix_nome_recebedor, pix_tipo, pix_ativo')
+    .eq('user_id', ctx.userId).maybeSingle()
+  if (error) return null
+  return data
+}
+
 export async function listarWhatsappPendentes(ctx: ContextoAgente) {
   const desde = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
   const { data, error } = await ctx.admin.from('whatsapp_mensagens')
@@ -628,19 +782,61 @@ export async function listarWhatsappPendentes(ctx: ContextoAgente) {
 
   const conversas = []
   for (const m of pendentes) {
-    const [{ data: contato }, { data: contexto }] = await Promise.all([
-      ctx.admin.from('whatsapp_contatos').select('id, nome, phone, cliente_id')
-        .eq('user_id', ctx.userId).eq('id', m.contato_id).maybeSingle(),
-      ctx.admin.from('whatsapp_mensagens').select('direcao, tipo, conteudo, timestamp, raw')
-        .eq('user_id', ctx.userId).eq('contato_id', m.contato_id)
-        .order('timestamp', { ascending: false }).limit(10),
+    const contatoId = String(m.contato_id)
+    const [contato, { data: contextoBruto }, rascunhoPix] = await Promise.all([
+      contatoAtendimento(ctx, contatoId),
+      ctx.admin.from('whatsapp_mensagens').select('id, direcao, tipo, conteudo, timestamp, raw')
+        .eq('user_id', ctx.userId).eq('contato_id', contatoId)
+        .order('timestamp', { ascending: false }).limit(30),
+      rascunhoPixAberto(ctx, contatoId),
     ])
+    const contextoAsc = [...((contextoBruto ?? []) as Record<string, unknown>[])].reverse()
+    /* Janela do cliente desde a última resposta da loja. */
+    let idxUltimaLoja = -1
+    contextoAsc.forEach((c, i) => { if (c.direcao === 'enviada') idxUltimaLoja = i })
+    const janela = contextoAsc.slice(idxUltimaLoja + 1).filter(c => c.direcao === 'recebida')
+    const janelaClassificar = (janela.length ? janela : [m]).map(c => ({
+      texto: textoDaMensagem(c as { tipo?: string; conteudo?: string; raw?: unknown }),
+      tipo: c.tipo as string | null,
+    }))
+    const contextoFechamento = rascunhoPix?.estado === 'aguardando_comprovante'
+      || rascunhoPix?.estado === 'aguardando_dono_conferir_pix'
+      || contextoAsc.some(c => c.direcao === 'enviada' && /chave pix/i.test(String(c.conteudo ?? '')))
+      || janelaClassificar.some(c => /\b(paguei|comprovante|fiz o pix|mandei o pix)\b/i.test(c.texto))
     const ehAudio = m.tipo === 'audio' || m.tipo === 'ptt'
     const texto = textoDaMensagem(m as { tipo?: string; conteudo?: string; raw?: unknown })
-    const transcricaoPendente = ehAudio && !texto
-    const classificacao = transcricaoPendente
-      ? { tipo: 'venda' as const, precisa_dono: false, motivo: 'áudio sem transcrição — ouvir e transcrever antes de responder', pergunta_pro_dono: null }
-      : classificarMensagem(texto)
+    const transcricaoPendente = janela.some(c =>
+      (c.tipo === 'audio' || c.tipo === 'ptt')
+      && !textoDaMensagem(c as { tipo?: string; conteudo?: string; raw?: unknown }))
+    let classificacao = classificarJanelaCliente(janelaClassificar, { contextoFechamento })
+    if (transcricaoPendente && !classificacao.precisa_dono) {
+      classificacao = {
+        tipo: 'venda', precisa_dono: false, categoria: null,
+        motivo: 'áudio sem transcrição — ouvir e transcrever antes de responder', pergunta_pro_dono: null,
+      }
+    }
+    /* Comprovante na janela: expõe URL/tipo/legenda e pergunta pronta
+       com valor esperado do rascunho. */
+    let comprovante: ReturnType<typeof comprovanteDaMensagem> = null
+    let comprovanteMensagemId: string | null = null
+    for (const c of [...janela].reverse()) {
+      const comp = comprovanteDaMensagem(c as { tipo?: string; conteudo?: string; raw?: unknown })
+      if (comp) { comprovante = comp; comprovanteMensagemId = String(c.id); break }
+    }
+    const totalPix = typeof rascunhoPix?.payload.total === 'number' ? rascunhoPix.payload.total : null
+    if (comprovante && contextoFechamento && totalPix != null) {
+      classificacao = {
+        ...classificacao,
+        tipo: 'precisa_dono', precisa_dono: true, categoria: 'comprovante',
+        pergunta_pro_dono: perguntaConferirPix(contato?.nome ?? null, totalPix),
+      }
+    }
+    /* Humano no comando: botão Assumir ou mensagem manual recente. */
+    const manualRecente = humanoManualRecente(
+      contextoAsc as { direcao?: string; raw?: unknown; timestamp?: string }[],
+      Date.now(), contato?.atendimento_devolvido_em,
+    )
+    const humanoNoComando = contato?.atendimento_modo === 'humano' || manualRecente
     const recebidaEm = String(m.timestamp)
     conversas.push({
       mensagem_id: m.id,
@@ -656,13 +852,39 @@ export async function listarWhatsappPendentes(ctx: ContextoAgente) {
       janela_24h_aberta: janela24hAberta(recebidaEm, Date.now()),
       janela_expira_em: new Date(new Date(recebidaEm).getTime() + 24 * 60 * 60 * 1000).toISOString(),
       estado: estadoVendedor(m.raw),
+      atendimento_modo: contato?.atendimento_modo ?? 'muse',
+      humano_no_comando: humanoNoComando,
+      humano_motivo: contato?.atendimento_modo === 'humano'
+        ? 'dono assumiu a conversa no botão Assumir — agente parado até devolver pra Muse'
+        : manualRecente
+          ? 'dono respondeu manualmente nas últimas 12h — agente parado pra não responder por cima'
+          : null,
+      acao_muse: humanoNoComando ? 'nao_responder_humano_no_comando' : null,
       classificacao,
-      contexto: (contexto ?? []).reverse().map((c: Record<string, unknown>) => ({
-        direcao: c.direcao, tipo: c.tipo, timestamp: c.timestamp,
-        conteudo: (c.tipo === 'audio' || c.tipo === 'ptt')
-          ? (textoDaMensagem(c as { tipo?: string; conteudo?: string; raw?: unknown }) || '🎵 Áudio (sem transcrição)')
-          : c.conteudo,
-      })),
+      comprovante_url: comprovante?.url ?? null,
+      comprovante_tipo: comprovante?.tipo ?? null,
+      comprovante_legenda: comprovante?.legenda ?? null,
+      comprovante_mensagem_id: comprovanteMensagemId,
+      pix_rascunho: rascunhoPix ? {
+        rascunho_id: rascunhoPix.id,
+        estado: rascunhoPix.estado,
+        valor_esperado: totalPix,
+        pergunta_pro_dono: comprovante && totalPix != null
+          ? perguntaConferirPix(contato?.nome ?? null, totalPix) : null,
+      } : null,
+      contexto: contextoAsc.map((c: Record<string, unknown>) => {
+        const comp = comprovanteDaMensagem(c as { tipo?: string; conteudo?: string; raw?: unknown })
+        return {
+          id: c.id,
+          direcao: c.direcao, tipo: c.tipo, timestamp: c.timestamp,
+          origem: origemMensagem(c as { direcao?: string; raw?: unknown }),
+          conteudo: (c.tipo === 'audio' || c.tipo === 'ptt')
+            ? (textoDaMensagem(c as { tipo?: string; conteudo?: string; raw?: unknown }) || '🎵 Áudio (sem transcrição)')
+            : c.conteudo,
+          comprovante_url: comp?.url ?? null,
+          comprovante_tipo: comp?.tipo ?? null,
+        }
+      }),
     })
   }
   return NextResponse.json({ ok: true, conversas })
@@ -695,32 +917,54 @@ export async function registrarDecisaoVendedor(ctx: ContextoAgente, id: string, 
 }
 
 /* Responder o cliente pela portinha. Travas do agente vendedor:
+   - humano no comando (botão Assumir ou manual recente 12h): 409,
+     agente para na hora até o dono devolver pra Muse;
    - só janela de 24h aberta;
-   - se a loja já respondeu depois da última mensagem do cliente,
-     não responde por cima (409);
-   - o que precisa do dono (reserva, desconto fora do cadastro,
-     crediário, troca, pagamento, entrega, condicional) só sai com
-     regra 'dono_aprovou' — ele viu e deu o sim;
-   - sem regra informada vale o fluxo antigo: texto que o dono
-     aprovou com a Muse ('dono_aprovou'). */
+   - classificação pela janela do cliente desde a última resposta da
+     loja (desconto em qualquer mensagem da janela trava);
+   - o que precisa do dono só sai com 'dono_aprovou';
+   - fechamento Pix só com 'pix_configurado' + rascunho válido: o
+     servidor injeta chave/recebedor da configuração e valor exato do
+     rascunho (Muse não digita chave nem valor);
+   - sem regra informada vale o fluxo antigo ('dono_aprovou'). */
 export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknown) {
-  const c = (corpo ?? {}) as { contato_id?: unknown; texto?: unknown; regra?: unknown; mensagem_id?: unknown }
+  const c = (corpo ?? {}) as {
+    contato_id?: unknown; texto?: unknown; regra?: unknown
+    mensagem_id?: unknown; rascunho_id?: unknown
+  }
   const contatoId = typeof c.contato_id === 'string' ? c.contato_id : ''
   const texto = typeof c.texto === 'string' ? c.texto.trim() : ''
-  if (!contatoId || !texto) {
-    return NextResponse.json({ ok: false, erro: 'Envie contato_id e texto.' }, { status: 422 })
+  const regraInformada = c.regra ?? 'dono_aprovou'
+  if (!contatoId || (!texto && regraInformada !== 'pix_configurado')) {
+    return NextResponse.json({ ok: false, erro: 'Envie contato_id e texto (texto é opcional só na regra pix_configurado).' }, { status: 422 })
   }
   if (texto.length > 2000) return NextResponse.json({ ok: false, erro: 'Texto longo demais (máx. 2000).' }, { status: 422 })
 
-  const { data: contato } = await ctx.admin.from('whatsapp_contatos')
-    .select('id, nome, phone').eq('user_id', ctx.userId).eq('id', contatoId).maybeSingle()
+  const contato = await contatoAtendimento(ctx, contatoId)
   if (!contato?.phone) return NextResponse.json({ ok: false, erro: 'Contato não encontrado nesta loja.' }, { status: 404 })
 
   const { data: recentes } = await ctx.admin.from('whatsapp_mensagens')
     .select(COLUNAS_MSG_AUDIO).eq('user_id', ctx.userId).eq('contato_id', contatoId)
-    .order('timestamp', { ascending: false }).limit(20)
+    .order('timestamp', { ascending: false }).limit(50)
   const lista = (recentes ?? []) as Record<string, unknown>[]
+  const listaAsc = [...lista].reverse()
   const ultimaRecebida = lista.find(m => m.direcao === 'recebida')
+
+  /* Humano assumiu: para na hora, qualquer regra. */
+  const manualRecente = humanoManualRecente(
+    listaAsc as { direcao?: string; raw?: unknown; timestamp?: string }[],
+    Date.now(), contato.atendimento_devolvido_em,
+  )
+  if (contato.atendimento_modo === 'humano' || manualRecente) {
+    return NextResponse.json({
+      ok: false,
+      erro: contato.atendimento_modo === 'humano'
+        ? 'Dono assumiu esta conversa (atendimento manual). Agente parado até ele devolver pra Muse.'
+        : 'Dono respondeu manualmente nesta conversa nas últimas 12h. Agente parado pra não responder por cima; ele devolve pra Muse na tela quando quiser.',
+      humano_no_comando: true,
+    }, { status: 409 })
+  }
+
   if (!janela24hAberta(ultimaRecebida?.timestamp as string | undefined, Date.now())) {
     return NextResponse.json(
       { ok: false, erro: 'Janela de 24h fechada: texto livre não pode ser enviado. Avise o dono pra usar template aprovado.' },
@@ -734,33 +978,91 @@ export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknow
     )
   }
   const jaRespondida = lista.length > 0 && lista[0].direcao === 'enviada'
-  const regraInformada = c.regra ?? 'dono_aprovou'
-  if (jaRespondida && regraInformada !== 'dono_aprovou') {
+  if (jaRespondida && regraInformada !== 'dono_aprovou' && regraInformada !== 'pix_configurado') {
     return NextResponse.json(
       { ok: false, erro: 'A loja já respondeu esta conversa. Não responder por cima sem o dono mandar.' },
       { status: 409 },
     )
   }
-  const textoCliente = ultimaRecebida
-    ? textoDaMensagem(ultimaRecebida as { tipo?: string; conteudo?: string; raw?: unknown }) : ''
-  const ehAudioSemTranscricao = !!ultimaRecebida
-    && (ultimaRecebida.tipo === 'audio' || ultimaRecebida.tipo === 'ptt') && !textoCliente
-  if (ehAudioSemTranscricao && regraInformada !== 'dono_aprovou') {
+
+  /* Janela do cliente desde a última resposta da loja. */
+  let idxUltimaLoja = -1
+  listaAsc.forEach((m, i) => { if (m.direcao === 'enviada') idxUltimaLoja = i })
+  const janela = listaAsc.slice(idxUltimaLoja + 1).filter(m => m.direcao === 'recebida')
+  const rascunhoAberto = await rascunhoPixAberto(ctx, contatoId)
+  const contextoFechamento = rascunhoAberto?.estado === 'aguardando_comprovante'
+    || listaAsc.some(m => m.direcao === 'enviada' && /chave pix/i.test(String(m.conteudo ?? '')))
+  const classificacao = classificarJanelaCliente(
+    (janela.length ? janela : ultimaRecebida ? [ultimaRecebida] : []).map(m => ({
+      texto: textoDaMensagem(m as { tipo?: string; conteudo?: string; raw?: unknown }),
+      tipo: m.tipo as string | null,
+    })),
+    { contextoFechamento },
+  )
+  const audioSemTranscricao = janela.some(m =>
+    (m.tipo === 'audio' || m.tipo === 'ptt')
+    && !textoDaMensagem(m as { tipo?: string; conteudo?: string; raw?: unknown }))
+  if (audioSemTranscricao && regraInformada !== 'dono_aprovou') {
     return NextResponse.json(
       { ok: false, erro: 'Áudio do cliente ainda sem transcrição: ouça e transcreva antes de responder.' },
       { status: 409 },
     )
   }
-  const autorizacao = envioAutorizado(classificarMensagem(textoCliente), regraInformada)
-  if (!autorizacao.ok) {
-    return NextResponse.json({ ok: false, erro: autorizacao.erro }, { status: 409 })
+
+  let textoFinal = texto
+  let rascunhoPixId: string | null = null
+  let pixTotal: number | null = null
+  if (regraInformada === 'pix_configurado') {
+    const abertura = aberturaPixSegura(texto)
+    if (!abertura.ok) return NextResponse.json({ ok: false, erro: abertura.erro }, { status: 422 })
+    rascunhoPixId = typeof c.rascunho_id === 'string' && c.rascunho_id
+      ? c.rascunho_id : rascunhoAberto?.id ?? null
+    if (!rascunhoPixId) {
+      return NextResponse.json({ ok: false, erro: 'Fechamento Pix exige rascunho_id da venda (crie o rascunho antes de mandar o Pix).' }, { status: 422 })
+    }
+    const rascunho = await lerRascunho(ctx, rascunhoPixId)
+    const payload = (rascunho?.payload ?? {}) as Record<string, unknown>
+    if (!rascunho || rascunho.status !== 'aguardando_confirmacao') {
+      return NextResponse.json({ ok: false, erro: 'Rascunho não encontrado ou já fechado nesta loja.' }, { status: 404 })
+    }
+    if (payload.forma_pagamento !== 'pix' || payload.contato_id !== contatoId) {
+      return NextResponse.json({ ok: false, erro: 'Rascunho não é uma venda Pix desta conversa.' }, { status: 409 })
+    }
+    pixTotal = typeof payload.total === 'number' ? payload.total : null
+    if (!pixTotal || pixTotal <= 0) {
+      return NextResponse.json({ ok: false, erro: 'Total do rascunho inválido pra fechar no Pix.' }, { status: 422 })
+    }
+    const itens = Array.isArray(payload.itens) ? payload.itens as Record<string, unknown>[] : []
+    const descontoNaoAprovado = itens.some(i =>
+      Number(i.desconto_percentual ?? 0) > 0
+      || (i.preco_cadastro != null && Number(i.preco_unitario) < Number(i.preco_cadastro) - 0.005))
+      && !payload.dono_aprovou_desconto
+    if (descontoNaoAprovado) {
+      return NextResponse.json({
+        ok: false,
+        erro: 'Rascunho com desconto/preço abaixo do cadastro sem aprovação do dono. Pergunte a ele antes de mandar o Pix.',
+      }, { status: 409 })
+    }
+    const cfg = validarPixConfig(await pixConfigLoja(ctx))
+    if (!cfg.ok) return NextResponse.json({ ok: false, erro: cfg.erro }, { status: 409 })
+    const autorizacaoPix = envioAutorizado(classificacao, regraInformada, {
+      pixRascunhoOk: true,
+      pixDescontoAprovado: !!payload.dono_aprovou_desconto,
+    })
+    if (!autorizacaoPix.ok) return NextResponse.json({ ok: false, erro: autorizacaoPix.erro }, { status: 409 })
+    textoFinal = textoPixConfigurado(cfg, pixTotal, texto || null)
+  } else {
+    const autorizacao = envioAutorizado(classificacao, regraInformada)
+    if (!autorizacao.ok) {
+      return NextResponse.json({ ok: false, erro: autorizacao.erro }, { status: 409 })
+    }
   }
 
   const loja = await getLoja(ctx.admin, ctx.userId).catch(() => null)
   let messageId: string | undefined
   try {
     messageId = (await sendWhatsAppMessage({
-      phone: contato.phone, message: texto, creds: loja?.creds, userId: ctx.userId,
+      phone: contato.phone, message: textoFinal, creds: loja?.creds, userId: ctx.userId,
     })).messageId
   } catch (e) {
     return NextResponse.json({ ok: false, erro: e instanceof Error ? e.message : 'falha no envio' }, { status: 502 })
@@ -769,19 +1071,155 @@ export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknow
   const timestamp = new Date().toISOString()
   await ctx.admin.from('whatsapp_mensagens').insert({
     user_id: ctx.userId, contato_id: contatoId, message_id: messageId ?? null,
-    direcao: 'enviada', tipo: 'texto', conteudo: texto,
-    status: 'enviada', timestamp, raw: { origem: 'muse', regra: autorizacao.regra },
+    direcao: 'enviada', tipo: 'texto', conteudo: textoFinal,
+    status: 'enviada', timestamp,
+    raw: { origem: 'muse', regra: regraInformada, ...(rascunhoPixId ? { rascunho_id: rascunhoPixId } : {}) },
   })
   await ctx.admin.from('whatsapp_contatos')
-    .update({ ultima_mensagem: texto, ultima_mensagem_at: timestamp })
+    .update({ ultima_mensagem: textoFinal, ultima_mensagem_at: timestamp })
     .eq('user_id', ctx.userId).eq('id', contatoId)
   if (ultimaRecebida) {
     await ctx.admin.from('whatsapp_mensagens')
       .update({ raw: rawComEstadoVendedor(ultimaRecebida.raw, 'resolvido', timestamp) })
       .eq('user_id', ctx.userId).eq('id', ultimaRecebida.id)
   }
-  await auditar(ctx, 'whatsapp_resposta_muse', null, null, {
-    contato_id: contatoId, regra: autorizacao.regra, mensagem_id: ultimaRecebida?.id ?? null,
+  if (rascunhoPixId) {
+    await atualizarRascunhoPix(ctx, rascunhoPixId, {
+      pix_estado: 'aguardando_comprovante',
+      pix_valor_esperado: pixTotal,
+      pix_enviado_em: timestamp,
+    }, {
+      pix_estado: 'aguardando_comprovante',
+      pix_valor_esperado: pixTotal,
+    }).catch(() => null)
+  }
+  await auditar(ctx, 'whatsapp_resposta_muse', rascunhoPixId, null, {
+    contato_id: contatoId, regra: regraInformada, mensagem_id: ultimaRecebida?.id ?? null,
+    ...(rascunhoPixId ? { pix_total: pixTotal, pix_estado: 'aguardando_comprovante' } : {}),
   })
-  return NextResponse.json({ ok: true, contato_id: contatoId, message_id: messageId ?? null, regra: autorizacao.regra })
+  return NextResponse.json({
+    ok: true, contato_id: contatoId, message_id: messageId ?? null, regra: regraInformada,
+    ...(rascunhoPixId ? { rascunho_id: rascunhoPixId, pix_estado: 'aguardando_comprovante', pix_total: pixTotal } : {}),
+  })
+}
+
+/* ── Fechamento Pix: comprovante e conferência do dono ───────────
+   Cliente mandou comprovante: Muse lê (valor lido opcional) e
+   registra aqui. Isso NÃO confirma venda: só muda o estado pra
+   aguardando o dono conferir na conta. Anti-reuso: uma mensagem de
+   comprovante só entra numa venda. */
+export async function registrarComprovantePix(ctx: ContextoAgente, id: string, corpo: unknown) {
+  const c = (corpo ?? {}) as { mensagem_id?: unknown; valor_lido?: unknown }
+  const mensagemId = typeof c.mensagem_id === 'string' ? c.mensagem_id : ''
+  if (!mensagemId) return NextResponse.json({ ok: false, erro: 'Envie mensagem_id do comprovante.' }, { status: 422 })
+  const valorLido = typeof c.valor_lido === 'number' && Number.isFinite(c.valor_lido) && c.valor_lido > 0
+    ? Math.round(c.valor_lido * 100) / 100 : null
+
+  const rascunho = await lerRascunho(ctx, id)
+  if (!rascunho) return NextResponse.json({ ok: false, erro: 'Rascunho não encontrado nesta loja.' }, { status: 404 })
+  const payload = (rascunho.payload ?? {}) as Record<string, unknown>
+  if (payload.forma_pagamento !== 'pix' || !payload.contato_id) {
+    return NextResponse.json({ ok: false, erro: 'Rascunho não é fechamento Pix do agente no WhatsApp.' }, { status: 409 })
+  }
+  if (payload.pix_comprovante_mensagem_id === mensagemId) {
+    return NextResponse.json({ ok: true, repetido: true, rascunho_id: id, pix_estado: estadoPixDoPayload(payload) })
+  }
+  const { data: msg } = await ctx.admin.from('whatsapp_mensagens')
+    .select(COLUNAS_MSG_AUDIO).eq('user_id', ctx.userId).eq('id', mensagemId).maybeSingle()
+  if (!msg || msg.contato_id !== payload.contato_id || msg.direcao !== 'recebida') {
+    return NextResponse.json({ ok: false, erro: 'Comprovante não é uma mensagem recebida desta conversa.' }, { status: 422 })
+  }
+  const comp = comprovanteDaMensagem(msg as { tipo?: string; conteudo?: string; raw?: unknown })
+  if (!comp) {
+    return NextResponse.json({ ok: false, erro: 'Mensagem não tem imagem/documento de comprovante.' }, { status: 422 })
+  }
+  const hash = createHash('sha256').update(comp.url).digest('hex')
+  /* Anti-reuso: mesmo comprovante (mensagem ou hash) em outro rascunho. */
+  const { data: outros } = await ctx.admin.from('agente_venda_rascunhos')
+    .select('id, payload').eq('user_id', ctx.userId)
+    .order('criado_em', { ascending: false }).limit(100)
+  const reusado = ((outros ?? []) as Record<string, unknown>[]).some(r => {
+    if (r.id === id) return false
+    const p = (r.payload ?? {}) as Record<string, unknown>
+    return p.pix_comprovante_mensagem_id === mensagemId || p.pix_comprovante_hash === hash
+  })
+  if (reusado) {
+    return NextResponse.json({ ok: false, erro: 'Este comprovante já foi usado em outra venda. Não reutilizar: peça pro dono conferir.' }, { status: 409 })
+  }
+  const agora = new Date().toISOString()
+  const novoPayload = await atualizarRascunhoPix(ctx, id, {
+    pix_estado: 'aguardando_dono_conferir_pix',
+    pix_comprovante_mensagem_id: mensagemId,
+    pix_comprovante_url: comp.url,
+    pix_comprovante_tipo: comp.tipo,
+    pix_comprovante_legenda: comp.legenda,
+    pix_comprovante_hash: hash,
+    pix_comprovante_recebido_em: agora,
+    ...(valorLido != null ? { pix_valor_lido: valorLido } : {}),
+  }, {
+    pix_estado: 'aguardando_dono_conferir_pix',
+    pix_comprovante_mensagem_id: mensagemId,
+    pix_comprovante_url: comp.url,
+    pix_comprovante_hash: hash,
+    ...(valorLido != null ? { pix_valor_lido: valorLido } : {}),
+  })
+  const total = typeof payload.total === 'number' ? payload.total : 0
+  await auditar(ctx, 'pix_comprovante_recebido', id, null, {
+    contato_id: payload.contato_id, mensagem_id: mensagemId,
+    valor_esperado: total, valor_lido: valorLido,
+  })
+  return NextResponse.json({
+    ok: true, rascunho_id: id,
+    pix_estado: 'aguardando_dono_conferir_pix',
+    comprovante_recebido: true,
+    valor_esperado: total, valor_lido: valorLido ?? novoPayload?.pix_valor_lido ?? null,
+    pergunta_pro_dono: perguntaConferirPix(
+      typeof payload.cliente_nome === 'string' ? payload.cliente_nome : null, total, valorLido),
+  })
+}
+
+/* Dono conferiu na conta e disse sim no chat com a Muse: só então a
+   Muse registra aqui. Sem confirmou=true explícito, nada muda. */
+export async function registrarDonoConferiuPix(ctx: ContextoAgente, id: string, corpo: unknown) {
+  const c = (corpo ?? {}) as { confirmou?: unknown; valor_lido?: unknown }
+  if (c.confirmou !== true) {
+    return NextResponse.json({
+      ok: false,
+      erro: 'Só registre depois do dono conferir a conta e confirmar. Envie confirmou=true com o sim dele.',
+    }, { status: 422 })
+  }
+  const rascunho = await lerRascunho(ctx, id)
+  if (!rascunho) return NextResponse.json({ ok: false, erro: 'Rascunho não encontrado nesta loja.' }, { status: 404 })
+  const payload = (rascunho.payload ?? {}) as Record<string, unknown>
+  const estado = estadoPixDoPayload(payload, rascunho.pix_estado as string | undefined)
+  if (estado === 'dono_confirmou_pagamento') {
+    return NextResponse.json({ ok: true, repetido: true, rascunho_id: id, pix_estado: estado })
+  }
+  if (estado !== 'aguardando_comprovante' && estado !== 'aguardando_dono_conferir_pix') {
+    return NextResponse.json({
+      ok: false,
+      erro: `Pix ainda não foi enviado/aguardando comprovante (estado: ${estado ?? 'sem estado'}). Mande o Pix pela regra pix_configurado antes.`,
+    }, { status: 409 })
+  }
+  const valorLido = typeof c.valor_lido === 'number' && Number.isFinite(c.valor_lido) && c.valor_lido > 0
+    ? Math.round(c.valor_lido * 100) / 100 : null
+  const agora = new Date().toISOString()
+  await atualizarRascunhoPix(ctx, id, {
+    pix_estado: 'dono_confirmou_pagamento',
+    pix_dono_conferiu_em: agora,
+    ...(valorLido != null ? { pix_valor_lido: valorLido } : {}),
+  }, {
+    pix_estado: 'dono_confirmou_pagamento',
+    pix_dono_conferiu_em: agora,
+    ...(valorLido != null ? { pix_valor_lido: valorLido } : {}),
+  })
+  await auditar(ctx, 'pix_dono_conferiu_conta', id, null, {
+    contato_id: payload.contato_id ?? null,
+    valor_esperado: payload.total ?? null, valor_lido: valorLido,
+    comprovante_mensagem_id: payload.pix_comprovante_mensagem_id ?? null,
+  })
+  return NextResponse.json({
+    ok: true, rascunho_id: id, pix_estado: 'dono_confirmou_pagamento',
+    proximo_passo: 'Confirmar o rascunho pra lançar a venda e baixar o estoque.',
+  })
 }

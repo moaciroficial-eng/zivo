@@ -34,6 +34,8 @@ export type RascunhoEntrada = {
   cpf_nota?: string
   observacao?: string
   origem?: string
+  contato_id?: string
+  dono_aprovou_desconto?: boolean
   chave_idempotencia?: string
 }
 
@@ -64,6 +66,9 @@ export type RascunhoNormalizado = {
   cpf_nota: string | null
   observacao: string | null
   origem: string
+  contato_id: string | null
+  dono_aprovou_desconto: boolean
+  pix_estado?: string | null
   total: number
   avisos: string[]
 }
