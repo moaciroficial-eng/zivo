@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import AppShell from "./components/AppShell";
+import FaixaAmbiente from "./components/FaixaAmbiente";
 import PWA from "./components/PWA";
 
 const geistSans = Geist({
@@ -45,6 +46,9 @@ export default function RootLayout({
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="notranslate min-h-full bg-[#09090b]" translate="no">
+        {/* Aviso de ambiente: null em produção; no preview avisa se o banco
+            ainda é o de produção. Ver docs/ambiente-teste.md */}
+        <FaixaAmbiente />
         <AppShell>{children}</AppShell>
         <PWA />
       </body>
