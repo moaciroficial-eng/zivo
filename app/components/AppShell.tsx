@@ -19,6 +19,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // Landing e páginas PÚBLICAS do clube (/clube/<slug>) não usam o chrome do app
   if (pathname === '/' || /^\/clube\/[^/]+/.test(pathname)) return <>{children}</>
 
+  /* Entrada do lojista (cadastro, login e entrada guiada) é tela cheia,
+     sem menu do painel: quem está chegando vê um passo por vez. */
+  if (['/login', '/signup', '/onboarding'].includes(pathname)) return <>{children}</>
+
   // Telas "cheias" (ocupam a altura toda, têm navegação própria) escondem a
   // barra de abas pra não cobrir o rodapé/composer.
   const telaCheia = pathname.startsWith('/whatsapp') || pathname.startsWith('/caixa')

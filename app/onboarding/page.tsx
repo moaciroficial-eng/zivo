@@ -1,157 +1,118 @@
-'use client'
+import { redirect } from 'next/navigation'
+import type { Metadata } from 'next'
+import { createClient } from '@/lib/supabase/server'
+import { classificarAmbiente } from '@/lib/ambiente'
+import { normalizarProgresso, planoValido, type PlanoEntradaId } from '@/lib/onboarding'
+import OnboardingClient, { type OnboardingInicial } from './OnboardingClient'
 
-import { useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { createClient } from '@/lib/supabase/client'
+export const metadata: Metadata = { title: 'Entrada guiada — Terny' }
 
-const STEPS = ['Sua loja', 'Endereço', 'Horário'] as const
+/* Entrada guiada do lojista novo: plano → loja → produtos → WhatsApp
+   → Pix → pronto, um passo por vez e retomável.
 
-export default function OnboardingPage() {
-  const router = useRouter()
-  const supabase = createClient()
+   Segurança de teste: em preview apontando pro banco de PRODUÇÃO
+   (faixa vermelha), a tela entra em DEMONSTRAÇÃO — não lê Pix/token
+   da loja real pra tela e não salva nada. Assim dá pra testar no
+   celular logado na Moca.us sem tocar no banco real. */
+export default async function OnboardingPage() {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) redirect('/login')
 
-  const [step, setStep]         = useState(0)
-  const [loading, setLoading]   = useState(false)
-  const [error, setError]       = useState<string | null>(null)
+  const ambiente = classificarAmbiente({
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    NODE_ENV: process.env.NODE_ENV,
+    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
+  })
+  const demo = ambiente.perigoBancoProducao
 
-  const [nomeLoja,   setNomeLoja]   = useState('')
-  const [cidade,     setCidade]     = useState('')
-  const [endereco,   setEndereco]   = useState('')
-  const [horario,    setHorario]    = useState('Seg–Sex: 9h às 18h | Sáb: 9h às 13h')
+  const planoMetadata = (user.user_metadata as Record<string, unknown> | null)?.plano_escolhido
+  const planoSugerido: PlanoEntradaId | null = planoValido(planoMetadata) ? planoMetadata : null
 
-  async function salvar() {
-    setLoading(true); setError(null)
-    try {
-      const { data: { user } } = await supabase.auth.getUser()
-      if (!user) { router.push('/'); return }
-
-      const { error } = await supabase.from('loja_config').upsert({
-        user_id:   user.id,
-        nome_loja: nomeLoja || undefined,
-        endereco:  [cidade, endereco].filter(Boolean).join(' — ') || undefined,
-        horario:   horario || undefined,
-      }, { onConflict: 'user_id' })
-
-      if (error) throw error
-      router.push('/dashboard')
-    } catch {
-      setError('Erro ao salvar. Tente novamente.')
-    } finally {
-      setLoading(false)
+  if (demo) {
+    const inicial: OnboardingInicial = {
+      userId: user.id,
+      demo: true,
+      progressoServidor: null,
+      progressoDisponivel: false,
+      planoSugerido,
+      assinatura: null,
+      loja: { nome: '', cidade: '', endereco: '', horario: '', whatsappDono: '' },
+      totalProdutos: 0,
+      whatsapp: { provider: null, temPhoneNumberId: false, temToken: false, embeddedDisponivel: false },
+      pix: { chave: '', recebedor: '', tipo: 'cnpj', ativo: false, disponivel: false },
     }
+    return <OnboardingClient inicial={inicial} />
   }
 
-  const INPUT = 'bg-zinc-800 border border-zinc-700 text-white placeholder-zinc-500 rounded-lg px-4 py-2.5 text-sm outline-none transition focus:border-[#C79A54] focus:ring-2 focus:ring-[#C79A54]/20 w-full'
+  const colunasBase =
+    'nome_loja, horario, endereco, owner_phone, whatsapp_provider, meta_phone_number_id, meta_access_token'
+  const [progressoRes, assinaturaRes, produtosRes] = await Promise.all([
+    supabase.from('onboarding_progresso').select('*').eq('user_id', user.id).maybeSingle(),
+    supabase.from('assinaturas').select('plano, status, trial_ate').eq('user_id', user.id).maybeSingle(),
+    supabase.from('estoque').select('id', { count: 'exact', head: true }).eq('user_id', user.id),
+  ])
 
-  return (
-    <main className="min-h-screen bg-[#09090b] flex items-center justify-center px-4">
-      <div className="w-full max-w-md">
+  /* Pix tolerante enquanto a migration do fechamento não está em
+     produção: sem as colunas, a tela abre e avisa, sem fingir. */
+  let pixDisponivel = true
+  let { data: config, error: erroConfig } = await supabase
+    .from('loja_config')
+    .select(`${colunasBase}, pix_chave, pix_nome_recebedor, pix_tipo, pix_ativo`)
+    .eq('user_id', user.id)
+    .maybeSingle()
+  if (erroConfig) pixDisponivel = false
+  if (!config) {
+    const fallback = await supabase
+      .from('loja_config')
+      .select(colunasBase)
+      .eq('user_id', user.id)
+      .maybeSingle()
+    if (fallback.data) {
+      config = fallback.data as unknown as typeof config
+      pixDisponivel = false
+    }
+  }
+  const cfg = (config ?? {}) as Record<string, unknown>
+  const texto = (v: unknown) => (typeof v === 'string' ? v : '')
 
-        {/* Logo */}
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#C79A54] to-[#A67C3D] flex items-center justify-center shadow-lg shadow-[#C79A54]/30 mb-4">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <circle cx="12" cy="12" r="8" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeDasharray="43 7" transform="rotate(-46 12 12)" />
-            </svg>
-          </div>
-          <h1 className="text-2xl font-bold text-white">Bem-vindo ao Terny!</h1>
-          <p className="text-sm text-zinc-400 mt-1">Configure sua loja em 3 passos rápidos</p>
-        </div>
+  const inicial: OnboardingInicial = {
+    userId: user.id,
+    demo: false,
+    progressoServidor: progressoRes.data ? normalizarProgresso(progressoRes.data) : null,
+    progressoDisponivel: !progressoRes.error,
+    planoSugerido:
+      planoSugerido ?? (planoValido(assinaturaRes.data?.plano) ? assinaturaRes.data.plano : null),
+    assinatura: assinaturaRes.data
+      ? {
+          plano: assinaturaRes.data.plano ?? null,
+          status: assinaturaRes.data.status,
+          trialAte: assinaturaRes.data.trial_ate ?? null,
+        }
+      : null,
+    loja: {
+      nome: texto(cfg.nome_loja),
+      cidade: '',
+      endereco: texto(cfg.endereco),
+      horario: texto(cfg.horario),
+      whatsappDono: texto(cfg.owner_phone),
+    },
+    totalProdutos: produtosRes.count ?? 0,
+    whatsapp: {
+      provider: texto(cfg.whatsapp_provider) || null,
+      temPhoneNumberId: !!cfg.meta_phone_number_id,
+      /* Token nunca vai pra tela: só o fato de existir. */
+      temToken: !!cfg.meta_access_token,
+      embeddedDisponivel: !!(process.env.NEXT_PUBLIC_META_APP_ID && process.env.NEXT_PUBLIC_META_CONFIG_ID),
+    },
+    pix: {
+      chave: texto(cfg.pix_chave),
+      recebedor: texto(cfg.pix_nome_recebedor),
+      tipo: texto(cfg.pix_tipo) || 'cnpj',
+      ativo: cfg.pix_ativo === true,
+      disponivel: pixDisponivel,
+    },
+  }
 
-        {/* Progress */}
-        <div className="flex items-center gap-2 mb-8">
-          {STEPS.map((s, i) => (
-            <div key={s} className="flex-1 flex items-center gap-2">
-              <div className={`flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold shrink-0 ${
-                i < step ? 'bg-[#C79A54] text-[#16151A]' :
-                i === step ? 'bg-[#C79A54] text-[#16151A] ring-2 ring-[#C79A54]/40' :
-                'bg-zinc-800 text-zinc-500'
-              }`}>
-                {i < step ? '✓' : i + 1}
-              </div>
-              <span className={`text-xs ${i === step ? 'text-zinc-200' : 'text-zinc-600'}`}>{s}</span>
-              {i < STEPS.length - 1 && <div className="flex-1 h-px bg-zinc-800" />}
-            </div>
-          ))}
-        </div>
-
-        <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-8 shadow-2xl">
-
-          {step === 0 && (
-            <div className="flex flex-col gap-5">
-              <div>
-                <h2 className="font-semibold text-white mb-1">Como se chama sua loja?</h2>
-                <p className="text-sm text-zinc-500">Esse nome aparece para seus clientes no WhatsApp.</p>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label className="text-sm font-medium text-zinc-300">Nome da loja</label>
-                <input value={nomeLoja} onChange={e => setNomeLoja(e.target.value)} placeholder="Ex: Moda Center" className={INPUT} />
-              </div>
-              <button
-                onClick={() => setStep(1)} disabled={!nomeLoja.trim()}
-                className="w-full bg-gradient-to-r from-[#C79A54] to-[#A67C3D] hover:from-[#C79A54] hover:to-[#A67C3D] disabled:opacity-40 disabled:cursor-not-allowed text-[#16151A] font-semibold rounded-lg py-2.5 text-sm transition cursor-pointer"
-              >
-                Continuar →
-              </button>
-            </div>
-          )}
-
-          {step === 1 && (
-            <div className="flex flex-col gap-5">
-              <div>
-                <h2 className="font-semibold text-white mb-1">Onde fica sua loja?</h2>
-                <p className="text-sm text-zinc-500">Usado quando o cliente perguntar o endereço no WhatsApp.</p>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label className="text-sm font-medium text-zinc-300">Cidade / Estado</label>
-                <input value={cidade} onChange={e => setCidade(e.target.value)} placeholder="Ex: Barreiras, BA" className={INPUT} />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label className="text-sm font-medium text-zinc-300">Endereço completo</label>
-                <input value={endereco} onChange={e => setEndereco(e.target.value)} placeholder="Ex: Av. Paraná, 123 — Centro" className={INPUT} />
-              </div>
-              <div className="flex gap-3">
-                <button onClick={() => setStep(0)} className="flex-1 py-2.5 text-sm text-zinc-400 hover:text-zinc-200 border border-zinc-700 hover:border-zinc-600 rounded-lg transition cursor-pointer">
-                  ← Voltar
-                </button>
-                <button onClick={() => setStep(2)} className="flex-1 bg-gradient-to-r from-[#C79A54] to-[#A67C3D] hover:opacity-90 text-[#16151A] font-semibold rounded-lg py-2.5 text-sm transition cursor-pointer">
-                  Continuar →
-                </button>
-              </div>
-            </div>
-          )}
-
-          {step === 2 && (
-            <div className="flex flex-col gap-5">
-              <div>
-                <h2 className="font-semibold text-white mb-1">Qual o horário de funcionamento?</h2>
-                <p className="text-sm text-zinc-500">O atendente do WhatsApp usa isso pra informar clientes.</p>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label className="text-sm font-medium text-zinc-300">Horário</label>
-                <input value={horario} onChange={e => setHorario(e.target.value)} className={INPUT} />
-              </div>
-
-              {error && (
-                <p className="text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-4 py-2.5">{error}</p>
-              )}
-
-              <div className="flex gap-3">
-                <button onClick={() => setStep(1)} className="flex-1 py-2.5 text-sm text-zinc-400 hover:text-zinc-200 border border-zinc-700 hover:border-zinc-600 rounded-lg transition cursor-pointer">
-                  ← Voltar
-                </button>
-                <button onClick={salvar} disabled={loading} className="flex-1 bg-gradient-to-r from-[#C79A54] to-[#A67C3D] hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed text-[#16151A] font-semibold rounded-lg py-2.5 text-sm transition cursor-pointer">
-                  {loading ? 'Salvando...' : 'Entrar no Terny →'}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <p className="text-center text-xs text-zinc-700 mt-4">
-          Você pode alterar tudo isso depois em Configurações.
-        </p>
-      </div>
-    </main>
-  )
+  return <OnboardingClient inicial={inicial} />
 }
