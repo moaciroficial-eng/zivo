@@ -61,6 +61,9 @@ type MetaRow = {
   plano: Plano | null
   plano_gerado_em: string | null
   plano_vendido_base: number | null
+  plano_status?: 'aguardando_muse' | 'aguardando_aprovacao' | 'aprovado' | null
+  plano_pedido_em?: string | null
+  plano_aprovado_em?: string | null
   dividas_atuais: number | null
   despesas_fixas_mensais: number | null
   capital_de_giro: number | null
@@ -73,6 +76,7 @@ type Props = {
   totalReceita: number
   totalVendas: number
   vendidoMes: number
+  vendidoTernyMes: number
   lucroMes: number | null
   lucroParcial: boolean
   metaInicial: MetaRow | null
@@ -96,13 +100,13 @@ function fmtNum(n: number) { return fmt.format(n) }
 
 /* ── Helpers ──────────────────────────────────────────────────── */
 
-/* Só considera "sem plano de hoje" (gera automático no máximo 1x/dia).
-   NÃO regera a cada venda — isso dispara Sonnet toda hora e queima a API.
-   Pra atualizar após vender, o dono usa o botão manual. */
-function semPlanoHoje(meta: MetaRow): boolean {
-  if (!meta.plano || !meta.plano_gerado_em) return true
-  const geradoEm = new Date(meta.plano_gerado_em).toISOString().split('T')[0]
-  return geradoEm !== new Date().toISOString().split('T')[0]
+/* Estado do plano montado pela Muse. Plano antigo sem status é
+   legado (vinha da IA paga) e conta como aprovado. Nada gera
+   sozinho: o dono pede, a Muse monta, o dono aprova. */
+function statusPlano(meta: MetaRow | null): 'aguardando_muse' | 'aguardando_aprovacao' | 'aprovado' | null {
+  if (!meta) return null
+  if (meta.plano_status) return meta.plano_status
+  return meta.plano ? 'aprovado' : null
 }
 
 function getMesLabel(mes: string) {
@@ -196,7 +200,7 @@ const IconEyeOff = () => (
 
 type ClienteCasado = { clienteId: string; nome: string; telefone: string | null; tamanho: string; motivo: string; copy: string }
 
-function ProdutoCard({ p }: { p: ProdutoPriorizar }) {
+function ProdutoCard({ p, envioLiberado = true }: { p: ProdutoPriorizar; envioLiberado?: boolean }) {
   const isDesconto = p.estrategia === 'desconto'
   const [aberto, setAberto] = useState(false)
   const [carregando, setCarregando] = useState(false)
@@ -284,7 +288,9 @@ function ProdutoCard({ p }: { p: ProdutoPriorizar }) {
                 <button onClick={() => setClientes(prev => prev.filter(x => x.clienteId !== cl.clienteId))}
                   title="Não oferecer pra esse" className="text-zinc-500 hover:text-red-300 text-xs leading-none px-1 cursor-pointer shrink-0">✕</button>
               </div>
-              <div className="mt-1.5"><EnviarContato clienteId={cl.clienteId} nome={cl.nome} telefone={cl.telefone} mensagemInicial={cl.copy} /></div>
+              <div className="mt-1.5">{envioLiberado
+                ? <EnviarContato clienteId={cl.clienteId} nome={cl.nome} telefone={cl.telefone} mensagemInicial={cl.copy} />
+                : <p className="text-[11px] text-amber-400">Aprove o plano pra liberar o envio.</p>}</div>
             </div>
           ))}
 
@@ -294,7 +300,9 @@ function ProdutoCard({ p }: { p: ProdutoPriorizar }) {
               {manual ? (
                 <div>
                   <p className="text-xs font-medium text-zinc-200 mb-1.5">{manual.nome}</p>
-                  <EnviarContato clienteId={manual.clienteId} nome={manual.nome} telefone={manual.telefone} mensagemInicial={manual.copy} />
+                  {envioLiberado
+                    ? <EnviarContato clienteId={manual.clienteId} nome={manual.nome} telefone={manual.telefone} mensagemInicial={manual.copy} />
+                    : <p className="text-[11px] text-amber-400">Aprove o plano pra liberar o envio.</p>}
                   <button onClick={() => setManual(null)} className="text-[11px] text-zinc-500 hover:text-zinc-300 mt-1.5 cursor-pointer">← escolher outro</button>
                 </div>
               ) : (
@@ -339,7 +347,7 @@ function EnviarContato({ clienteId, nome, telefone, mensagemInicial }: { cliente
     try {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
-      if (!user) { setErro('Sessão expirada. Entra de novo.'); return }
+      if (!user) throw new Error('sem login')
       const ext = (file.name.split('.').pop() || 'jpg').toLowerCase()
       const path = `campanhas/${user.id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
       const { error } = await supabase.storage.from('biblioteca').upload(path, file, { contentType: file.type || 'image/jpeg' })
@@ -394,7 +402,7 @@ function EnviarContato({ clienteId, nome, telefone, mensagemInicial }: { cliente
 }
 
 /* Card de cliente do plano — fechado por padrão, expande no clique */
-function ClienteCard({ c }: { c: ClienteContatar }) {
+function ClienteCard({ c, envioLiberado = true }: { c: ClienteContatar; envioLiberado?: boolean }) {
   const [aberto, setAberto] = useState(false)
   return (
     <div className="bg-zinc-800/60 border border-zinc-700/60 rounded-xl p-3.5">
@@ -410,7 +418,9 @@ function ClienteCard({ c }: { c: ClienteContatar }) {
       </button>
       {aberto && (
         <div className="mt-2.5 pl-11">
-          <EnviarContato clienteId={c.cliente_id} nome={c.nome} telefone={c.telefone} mensagemInicial={c.mensagem_whatsapp ?? ''} />
+          {envioLiberado
+            ? <EnviarContato clienteId={c.cliente_id} nome={c.nome} telefone={c.telefone} mensagemInicial={c.mensagem_whatsapp ?? ''} />
+            : <div><p className="text-xs text-zinc-400 whitespace-pre-line">{c.mensagem_whatsapp}</p><p className="text-[11px] text-amber-400 mt-1.5">Aprove o plano pra liberar o envio.</p></div>}
         </div>
       )}
     </div>
@@ -658,7 +668,7 @@ function QuemChamarHoje({ itens }: { itens: OportunidadeFeed[] }) {
 }
 
 export default function DashboardClient({
-  user, mes, totalReceita, totalVendas, vendidoMes, lucroMes, lucroParcial, metaInicial, vendasPorDia, setup, modo = 'dono', paraResponder = [], oportunidadesHoje = [],
+  user, mes, totalReceita, totalVendas, vendidoMes, vendidoTernyMes, lucroMes, lucroParcial, metaInicial, vendasPorDia, setup, modo = 'dono', paraResponder = [], oportunidadesHoje = [],
 }: Props) {
   const restrito = modo === 'funcionaria'   // modo funcionária: oculta todo valor financeiro
   const [meta,           setMeta]           = useState<MetaRow | null>(metaInicial)
@@ -678,36 +688,46 @@ export default function DashboardClient({
 
   const hoje = new Date().toISOString().split('T')[0]
 
-  const generatePlan = useCallback(async () => {
+  /* Pedir o plano NÃO chama IA paga: marca 'aguardando_muse' e a
+     Muse monta na próxima passada, lendo a loja inteira pela
+     portinha. O plano volta 'aguardando_aprovacao'. */
+  const pedirPlano = useCallback(async () => {
     setIsGenerating(true)
     setGenerateError(null)
     try {
-      const res = await fetch('/api/gerar-plano', {
+      const res = await fetch('/api/plano/pedir', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ mes }),
+        body:    JSON.stringify({ mes, acao: 'pedir' }),
       })
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}))
-        throw new Error(body.error ?? `Erro ${res.status}`)
-      }
-      const { plano: newPlano } = await res.json() as { plano: Plano }
-      setPlano(newPlano)
-      setMeta(prev => prev ? { ...prev, plano: newPlano, plano_vendido_base: vendidoMes } : prev)
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error ?? `Erro ${res.status}`)
+      setMeta(prev => prev ? { ...prev, plano_status: 'aguardando_muse', plano_pedido_em: new Date().toISOString() } : prev)
     } catch (err) {
-      setGenerateError(err instanceof Error ? err.message : 'Não foi possível gerar o plano. Tente novamente.')
+      setGenerateError(err instanceof Error ? err.message : 'Não foi possível pedir o plano. Tente novamente.')
     } finally {
       setIsGenerating(false)
     }
-  }, [mes, vendidoMes])
+  }, [mes])
 
-  useEffect(() => {
-    // Gera o plano automaticamente no máximo 1x por dia (na 1ª abertura).
-    // Depois de vender, o plano fica marcado como desatualizado e o dono
-    // atualiza pelo botão — evita disparar Sonnet a cada venda/foco.
-    if (meta && semPlanoHoje(meta)) generatePlan()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  const aprovarPlano = useCallback(async () => {
+    setIsGenerating(true)
+    setGenerateError(null)
+    try {
+      const res = await fetch('/api/plano/pedir', {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({ mes, acao: 'aprovar' }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error ?? `Erro ${res.status}`)
+      setMeta(prev => prev ? { ...prev, plano_status: 'aprovado', plano_aprovado_em: new Date().toISOString() } : prev)
+    } catch (err) {
+      setGenerateError(err instanceof Error ? err.message : 'Não foi possível aprovar o plano.')
+    } finally {
+      setIsGenerating(false)
+    }
+  }, [mes])
 
   async function handleSaveMeta(valor: number) {
     const res = await fetch('/api/salvar-meta', {
@@ -723,7 +743,7 @@ export default function DashboardClient({
     setMeta(newMeta)
     setPlano(null)
     setShowMetaModal(false)
-    await generatePlan()
+    await pedirPlano()
   }
 
   async function handleSaveSaude(dados: SaudeDados) {
@@ -742,11 +762,13 @@ export default function DashboardClient({
     if (error) throw error
     if (data?.[0]) setMeta(data[0] as MetaRow)
     setShowSaudeModal(false)
-    await generatePlan()
+    await pedirPlano()
   }
 
   /* ── Derived values ─────────────────────────────────────────── */
 
+  const planoStatus  = statusPlano(meta)
+  const envioLiberado = planoStatus === 'aprovado'
   const diasPlano    = plano?.dias ?? []
   const diaHoje      = diasPlano.find(d => d.data === hoje) ?? diasPlano[0] ?? null
   const proximosDias = diasPlano.filter(d => d.data > hoje).slice(0, 4)
@@ -869,6 +891,13 @@ export default function DashboardClient({
           </div>
         </div>
 
+        {vendidoTernyMes > 0 && (
+          <Link href="/vendas" className="block bg-[#C79A54]/10 border border-[#C79A54]/30 rounded-2xl px-5 py-3 mb-3 flex items-center justify-between gap-3 hover:border-[#C79A54]/50 transition">
+            <span className="text-sm text-[#E0B36A]">🤖 Vendido pelo Terny este mês</span>
+            <span className="text-lg font-bold text-[#C79A54]">{valoresVisiveis ? fmtNum(vendidoTernyMes) : HIDDEN_LABEL}</span>
+          </Link>
+        )}
+
         {oportunidadesHoje.length > 0 && <QuemChamarHoje itens={oportunidadesHoje} />}
 
         {/* Lucro do mês */}
@@ -905,7 +934,7 @@ export default function DashboardClient({
             <div className="w-12 h-12 rounded-full bg-[#C79A54]/10 flex items-center justify-center text-[#C79A54]"><IconTarget /></div>
             <div>
               <p className="font-semibold text-lg">Defina sua meta de faturamento</p>
-              <p className="text-zinc-400 text-sm mt-1 max-w-sm">A IA cria um plano de vendas diário com produtos a priorizar e clientes a contatar para você bater a meta.</p>
+              <p className="text-zinc-400 text-sm mt-1 max-w-sm">A Muse monta um plano de vendas diário, lendo sua loja, o calendário e seus clientes, pra você bater a meta.</p>
             </div>
             <button onClick={() => setShowMetaModal(true)} className="mt-1 px-5 py-2.5 bg-gradient-to-r from-[#C79A54] to-[#00D4AA] hover:opacity-90 text-[#16151A] rounded-xl font-semibold text-sm transition cursor-pointer">
               Definir meta do mês
@@ -937,8 +966,8 @@ export default function DashboardClient({
                 </div>
                 <div className="flex items-center gap-2">
                   {!isGenerating && (
-                    <button onClick={generatePlan} className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-500 rounded-lg px-2.5 py-1.5 transition cursor-pointer">
-                      <IconRefresh /> Recalcular
+                    <button onClick={pedirPlano} className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-500 rounded-lg px-2.5 py-1.5 transition cursor-pointer">
+                      <IconRefresh /> Pedir plano pra Muse
                     </button>
                   )}
                   <button onClick={() => setShowMetaModal(true)} className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-500 rounded-lg px-2.5 py-1.5 transition cursor-pointer">
@@ -1154,18 +1183,48 @@ export default function DashboardClient({
               <div className="bg-zinc-900/80 border border-zinc-800/60 rounded-2xl p-6">
                 <div className="flex items-center gap-3 mb-5">
                   <div className="w-2 h-2 bg-[#C79A54] rounded-full animate-pulse" />
-                  <span className="text-sm text-zinc-400">Gerando plano com IA…</span>
+                  <span className="text-sm text-zinc-400">Pedindo plano pra Muse…</span>
                 </div>
                 <SkeletonPlan />
               </div>
             ) : generateError ? (
               <div className="bg-zinc-900 border border-red-900/40 rounded-2xl p-5 flex items-center justify-between gap-4">
                 <p className="text-sm text-red-400">{generateError}</p>
-                <button onClick={generatePlan} className="text-sm text-zinc-300 hover:text-white border border-zinc-700 rounded-lg px-3 py-1.5 transition cursor-pointer shrink-0">
+                <button onClick={pedirPlano} className="text-sm text-zinc-300 hover:text-white border border-zinc-700 rounded-lg px-3 py-1.5 transition cursor-pointer shrink-0">
                   Tentar novamente
                 </button>
               </div>
-            ) : plano ? (
+            ) : (
+              <>
+                {planoStatus === 'aguardando_muse' && (
+                  <div className="bg-zinc-900/80 border border-[#C79A54]/30 rounded-2xl px-5 py-4 flex gap-3 items-start">
+                    <span className="text-xl shrink-0 mt-0.5">🧠</span>
+                    <div>
+                      <p className="text-sm font-medium text-zinc-200">Plano pedido — aguardando a Muse</p>
+                      <p className="text-xs text-zinc-500 mt-0.5">Ela monta na próxima passada, lendo meta, estoque, clientes e calendário. {plano ? 'Enquanto isso, vale o plano atual abaixo.' : 'Assim que montar, o plano aparece aqui pra você aprovar.'}</p>
+                    </div>
+                  </div>
+                )}
+                {planoStatus === 'aguardando_aprovacao' && plano && (
+                  <div className="bg-zinc-900/80 border border-amber-500/30 rounded-2xl px-5 py-4 flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-sm font-medium text-zinc-200">Plano novo da Muse — aguardando sua aprovação</p>
+                      <p className="text-xs text-zinc-500 mt-0.5">Confira produtos, clientes e mensagens. O envio só libera depois do seu sim.</p>
+                    </div>
+                    <button onClick={aprovarPlano} disabled={isGenerating} className="shrink-0 text-sm font-semibold text-[#16151A] bg-[#C79A54] hover:bg-[#B98C46] disabled:opacity-50 rounded-lg px-4 py-2 transition cursor-pointer">
+                      Aprovar plano
+                    </button>
+                  </div>
+                )}
+                {!plano && planoStatus !== 'aguardando_muse' && (
+                  <div className="bg-zinc-900 border border-dashed border-zinc-700 rounded-2xl px-5 py-6 flex flex-col items-center gap-3 text-center">
+                    <p className="text-sm text-zinc-400 max-w-sm">Sem plano ainda. Peça pra Muse montar o plano diário da meta — ela lê a loja inteira, o calendário e seus clientes.</p>
+                    <button onClick={pedirPlano} disabled={isGenerating} className="px-5 py-2.5 bg-gradient-to-r from-[#C79A54] to-[#00D4AA] hover:opacity-90 disabled:opacity-50 text-[#16151A] rounded-xl font-semibold text-sm transition cursor-pointer">
+                      Pedir plano pra Muse
+                    </button>
+                  </div>
+                )}
+                {plano && (
               <>
                 {/* Comentário do sócio */}
                 {plano.comentario_socio && (
@@ -1199,7 +1258,7 @@ export default function DashboardClient({
                         <div>
                           <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2.5">Produtos para priorizar</p>
                           <div className="space-y-2">
-                            {diaHoje.produtos_priorizar.map((p, i) => <ProdutoCard key={i} p={p} />)}
+                            {diaHoje.produtos_priorizar.map((p, i) => <ProdutoCard key={i} p={p} envioLiberado={envioLiberado} />)}
                           </div>
                         </div>
                       )}
@@ -1208,7 +1267,7 @@ export default function DashboardClient({
                         <div>
                           <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2.5">Clientes para contatar</p>
                           <div className="space-y-2">
-                            {diaHoje.clientes_contatar.map((c, i) => <ClienteCard key={i} c={c} />)}
+                            {diaHoje.clientes_contatar.map((c, i) => <ClienteCard key={i} c={c} envioLiberado={envioLiberado} />)}
                           </div>
                         </div>
                       )}
@@ -1275,7 +1334,9 @@ export default function DashboardClient({
                   </div>
                 )}
               </>
-            ) : null}
+                )}
+              </>
+            )}
           </div>
         )}
       </div>
