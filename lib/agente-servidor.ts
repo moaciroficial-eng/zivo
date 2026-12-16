@@ -24,6 +24,10 @@ import {
   type ItemRascunho, type RascunhoEntrada, type RascunhoNormalizado,
 } from '@/lib/agente-vendas'
 import { erroSemColunaReferencias, parseReferencias } from '@/lib/fotos-referencia'
+import {
+  classificarMensagem, conversaPendente, envioAutorizado, estadoVendedor,
+  rawComEstadoVendedor, type EstadoVendedor,
+} from '@/lib/agente-vendedor'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = any
@@ -588,10 +592,119 @@ export async function marcarAudioErro(ctx: ContextoAgente, id: string, motivo: s
   return NextResponse.json({ ok: true, id, transcricao_status: 'erro' })
 }
 
-/* Responder o cliente pela portinha (texto que o dono aprovou com a
-   Muse). Só janela aberta; grava no histórico como origem 'muse'. */
+/* ── Agente vendedor: fila de conversas novas ─────────────────────
+   A Muse do lojista vigia esta fila: conversa cuja última mensagem
+   é do cliente e ninguém respondeu. Cada item já vem classificado
+   (básico / venda / precisa do dono / encerrado) com contexto, pra
+   Muse atender e vender — ou perguntar ao dono antes, quando é
+   reserva, estoque físico ou decisão dele. Nada sai sem regra
+   aprovada (trava em responderWhatsappAgente). */
+
+function textoDaMensagem(m: { tipo?: string | null; conteudo?: string | null; raw?: unknown }): string {
+  if (m.tipo === 'audio' || m.tipo === 'ptt') {
+    const t = audioDoRaw(m.raw).transcricao
+    return typeof t === 'string' ? t : ''
+  }
+  return m.conteudo ?? ''
+}
+
+export async function listarWhatsappPendentes(ctx: ContextoAgente) {
+  const desde = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
+  const { data, error } = await ctx.admin.from('whatsapp_mensagens')
+    .select(COLUNAS_MSG_AUDIO)
+    .eq('user_id', ctx.userId).gte('timestamp', desde)
+    .order('timestamp', { ascending: false }).limit(500)
+  if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
+
+  /* Última mensagem de cada conversa (primeira vista, ordem desc). */
+  const ultimas = new Map<string, Record<string, unknown>>()
+  for (const m of (data ?? []) as Record<string, unknown>[]) {
+    const cid = String(m.contato_id ?? '')
+    if (cid && !ultimas.has(cid)) ultimas.set(cid, m)
+  }
+  const pendentes = [...ultimas.values()]
+    .filter(m => conversaPendente(m as { direcao?: string; raw?: unknown }))
+    .slice(0, 20)
+
+  const conversas = []
+  for (const m of pendentes) {
+    const [{ data: contato }, { data: contexto }] = await Promise.all([
+      ctx.admin.from('whatsapp_contatos').select('id, nome, phone, cliente_id')
+        .eq('user_id', ctx.userId).eq('id', m.contato_id).maybeSingle(),
+      ctx.admin.from('whatsapp_mensagens').select('direcao, tipo, conteudo, timestamp, raw')
+        .eq('user_id', ctx.userId).eq('contato_id', m.contato_id)
+        .order('timestamp', { ascending: false }).limit(10),
+    ])
+    const ehAudio = m.tipo === 'audio' || m.tipo === 'ptt'
+    const texto = textoDaMensagem(m as { tipo?: string; conteudo?: string; raw?: unknown })
+    const transcricaoPendente = ehAudio && !texto
+    const classificacao = transcricaoPendente
+      ? { tipo: 'venda' as const, precisa_dono: false, motivo: 'áudio sem transcrição — ouvir e transcrever antes de responder', pergunta_pro_dono: null }
+      : classificarMensagem(texto)
+    const recebidaEm = String(m.timestamp)
+    conversas.push({
+      mensagem_id: m.id,
+      contato_id: m.contato_id,
+      contato_nome: contato?.nome ?? null,
+      contato_phone: contato?.phone ?? null,
+      cliente_id: contato?.cliente_id ?? null,
+      tipo_mensagem: m.tipo,
+      texto: texto || null,
+      audio_url: ehAudio ? (audioDoRaw(m.raw).audioUrl ?? null) : null,
+      transcricao_pendente: transcricaoPendente,
+      recebida_em: recebidaEm,
+      janela_24h_aberta: janela24hAberta(recebidaEm, Date.now()),
+      janela_expira_em: new Date(new Date(recebidaEm).getTime() + 24 * 60 * 60 * 1000).toISOString(),
+      estado: estadoVendedor(m.raw),
+      classificacao,
+      contexto: (contexto ?? []).reverse().map((c: Record<string, unknown>) => ({
+        direcao: c.direcao, tipo: c.tipo, timestamp: c.timestamp,
+        conteudo: (c.tipo === 'audio' || c.tipo === 'ptt')
+          ? (textoDaMensagem(c as { tipo?: string; conteudo?: string; raw?: unknown }) || '🎵 Áudio (sem transcrição)')
+          : c.conteudo,
+      })),
+    })
+  }
+  return NextResponse.json({ ok: true, conversas })
+}
+
+/* Muse registra o que fez com a pendência: perguntou ao dono
+   (aguardando_dono, não avisa de novo), resolveu ou ignorou
+   (sai da fila). Não envia nada ao cliente. */
+export async function registrarDecisaoVendedor(ctx: ContextoAgente, id: string, corpo: unknown) {
+  const c = (corpo ?? {}) as { acao?: unknown; pergunta?: unknown; nota?: unknown }
+  const acao = c.acao as EstadoVendedor
+  if (acao !== 'aguardando_dono' && acao !== 'resolvido' && acao !== 'ignorado') {
+    return NextResponse.json({ ok: false, erro: 'Ação inválida: aguardando_dono, resolvido ou ignorado.' }, { status: 422 })
+  }
+  const { data: msg, error } = await ctx.admin.from('whatsapp_mensagens')
+    .select(COLUNAS_MSG_AUDIO).eq('user_id', ctx.userId).eq('id', id).maybeSingle()
+  if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
+  if (!msg) return NextResponse.json({ ok: false, erro: 'Mensagem não encontrada nesta loja.' }, { status: 404 })
+  const { error: erroUpdate } = await ctx.admin.from('whatsapp_mensagens')
+    .update({
+      raw: rawComEstadoVendedor(msg.raw, acao, new Date().toISOString(), {
+        pergunta: typeof c.pergunta === 'string' ? c.pergunta : undefined,
+        nota: typeof c.nota === 'string' ? c.nota : undefined,
+      }),
+    })
+    .eq('user_id', ctx.userId).eq('id', id)
+  if (erroUpdate) return NextResponse.json({ ok: false, erro: erroUpdate.message }, { status: 500 })
+  await auditar(ctx, 'agente_vendedor_decisao', null, null, { mensagem_id: id, acao })
+  return NextResponse.json({ ok: true, mensagem_id: id, estado: acao })
+}
+
+/* Responder o cliente pela portinha. Travas do agente vendedor:
+   - só janela de 24h aberta;
+   - se a loja já respondeu depois da última mensagem do cliente,
+     não responde por cima (409);
+   - o que precisa do dono (reserva, desconto fora do cadastro,
+     crediário, troca, pagamento, entrega, condicional) só sai com
+     regra 'dono_aprovou' — ele viu e deu o sim;
+   - sem regra informada vale o fluxo antigo: texto que o dono
+     aprovou com a Muse ('dono_aprovou'). */
 export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknown) {
-  const c = (corpo ?? {}) as { contato_id?: unknown; texto?: unknown }
+  const c = (corpo ?? {}) as { contato_id?: unknown; texto?: unknown; regra?: unknown; mensagem_id?: unknown }
   const contatoId = typeof c.contato_id === 'string' ? c.contato_id : ''
   const texto = typeof c.texto === 'string' ? c.texto.trim() : ''
   if (!contatoId || !texto) {
@@ -603,14 +716,44 @@ export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknow
     .select('id, nome, phone').eq('user_id', ctx.userId).eq('id', contatoId).maybeSingle()
   if (!contato?.phone) return NextResponse.json({ ok: false, erro: 'Contato não encontrado nesta loja.' }, { status: 404 })
 
-  const { data: ultima } = await ctx.admin.from('whatsapp_mensagens')
-    .select('timestamp').eq('user_id', ctx.userId).eq('contato_id', contatoId)
-    .eq('direcao', 'recebida').order('timestamp', { ascending: false }).limit(1).maybeSingle()
-  if (!janela24hAberta(ultima?.timestamp, Date.now())) {
+  const { data: recentes } = await ctx.admin.from('whatsapp_mensagens')
+    .select(COLUNAS_MSG_AUDIO).eq('user_id', ctx.userId).eq('contato_id', contatoId)
+    .order('timestamp', { ascending: false }).limit(20)
+  const lista = (recentes ?? []) as Record<string, unknown>[]
+  const ultimaRecebida = lista.find(m => m.direcao === 'recebida')
+  if (!janela24hAberta(ultimaRecebida?.timestamp as string | undefined, Date.now())) {
     return NextResponse.json(
       { ok: false, erro: 'Janela de 24h fechada: texto livre não pode ser enviado. Avise o dono pra usar template aprovado.' },
       { status: 409 },
     )
+  }
+  if (typeof c.mensagem_id === 'string' && c.mensagem_id && ultimaRecebida && c.mensagem_id !== ultimaRecebida.id) {
+    return NextResponse.json(
+      { ok: false, erro: 'A conversa andou desde a pendência (cliente ou loja escreveu de novo). Releia a fila antes de responder.' },
+      { status: 409 },
+    )
+  }
+  const jaRespondida = lista.length > 0 && lista[0].direcao === 'enviada'
+  const regraInformada = c.regra ?? 'dono_aprovou'
+  if (jaRespondida && regraInformada !== 'dono_aprovou') {
+    return NextResponse.json(
+      { ok: false, erro: 'A loja já respondeu esta conversa. Não responder por cima sem o dono mandar.' },
+      { status: 409 },
+    )
+  }
+  const textoCliente = ultimaRecebida
+    ? textoDaMensagem(ultimaRecebida as { tipo?: string; conteudo?: string; raw?: unknown }) : ''
+  const ehAudioSemTranscricao = !!ultimaRecebida
+    && (ultimaRecebida.tipo === 'audio' || ultimaRecebida.tipo === 'ptt') && !textoCliente
+  if (ehAudioSemTranscricao && regraInformada !== 'dono_aprovou') {
+    return NextResponse.json(
+      { ok: false, erro: 'Áudio do cliente ainda sem transcrição: ouça e transcreva antes de responder.' },
+      { status: 409 },
+    )
+  }
+  const autorizacao = envioAutorizado(classificarMensagem(textoCliente), regraInformada)
+  if (!autorizacao.ok) {
+    return NextResponse.json({ ok: false, erro: autorizacao.erro }, { status: 409 })
   }
 
   const loja = await getLoja(ctx.admin, ctx.userId).catch(() => null)
@@ -627,11 +770,18 @@ export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknow
   await ctx.admin.from('whatsapp_mensagens').insert({
     user_id: ctx.userId, contato_id: contatoId, message_id: messageId ?? null,
     direcao: 'enviada', tipo: 'texto', conteudo: texto,
-    status: 'enviada', timestamp, raw: { origem: 'muse' },
+    status: 'enviada', timestamp, raw: { origem: 'muse', regra: autorizacao.regra },
   })
   await ctx.admin.from('whatsapp_contatos')
     .update({ ultima_mensagem: texto, ultima_mensagem_at: timestamp })
     .eq('user_id', ctx.userId).eq('id', contatoId)
-  await auditar(ctx, 'whatsapp_resposta_muse', null, null, { contato_id: contatoId })
-  return NextResponse.json({ ok: true, contato_id: contatoId, message_id: messageId ?? null })
+  if (ultimaRecebida) {
+    await ctx.admin.from('whatsapp_mensagens')
+      .update({ raw: rawComEstadoVendedor(ultimaRecebida.raw, 'resolvido', timestamp) })
+      .eq('user_id', ctx.userId).eq('id', ultimaRecebida.id)
+  }
+  await auditar(ctx, 'whatsapp_resposta_muse', null, null, {
+    contato_id: contatoId, regra: autorizacao.regra, mensagem_id: ultimaRecebida?.id ?? null,
+  })
+  return NextResponse.json({ ok: true, contato_id: contatoId, message_id: messageId ?? null, regra: autorizacao.regra })
 }
