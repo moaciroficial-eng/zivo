@@ -569,7 +569,9 @@ export function humanoAtivoNaConversa(
     if (m.direcao !== 'enviada') return false
     if (new Date(m.timestamp).getTime() < limite) return false
     const origem = (m.raw as { origem?: string } | null)?.origem
-    return origem !== 'ia'
+    /* 'porteiro' é só a saudação automática: não é humano assumindo,
+       então não pausa o atendimento quando o cliente segue a conversa. */
+    return origem !== 'ia' && origem !== 'porteiro'
   })
 }
 

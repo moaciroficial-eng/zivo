@@ -31,6 +31,15 @@ export default async function LojaConfigPage() {
     if (fallback.data) { config = fallback.data as unknown as typeof config; pixDisponivel = false }
   }
 
+  /* Porteiro do WhatsApp: consulta separada de propósito. Antes da
+     migration as colunas não existem e a consulta falha sem derrubar
+     o resto das configurações — a tela mostra "aguardando ativação". */
+  const { data: porteiroCfg, error: porteiroErr } = await supabase
+    .from('loja_config')
+    .select('porteiro_ativo, porteiro_mensagem')
+    .eq('user_id', user.id)
+    .maybeSingle()
+
   /* Token nunca vai inteiro pro navegador: a tela recebe só se existe
      token salvo e a máscara (últimos 4). O valor fica no servidor/banco.
      Montado campo a campo (sem espalhar o resto da linha) pra garantir
@@ -58,6 +67,9 @@ export default async function LojaConfigPage() {
         pix_tipo: (config as Record<string, unknown>).pix_tipo as string | null ?? null,
         pix_ativo: (config as Record<string, unknown>).pix_ativo as boolean | null ?? null,
         pix_disponivel: pixDisponivel,
+        porteiro_disponivel: !porteiroErr,
+        porteiro_ativo: porteiroCfg?.porteiro_ativo ?? null,
+        porteiro_mensagem: porteiroCfg?.porteiro_mensagem ?? null,
       }
     : null
 

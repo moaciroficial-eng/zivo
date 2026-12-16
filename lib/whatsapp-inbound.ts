@@ -2,6 +2,7 @@ import { after } from 'next/server'
 import { sendWhatsAppMessage, normalizarTelefoneBR } from '@/lib/whatsapp'
 import { varrerConversasPendentes } from '@/lib/agentes/varredura'
 import { processarQualificacao } from '@/lib/agentes/qualificacao'
+import { processarPorteiro } from '@/lib/agentes/porteiro'
 import { logErro } from '@/lib/log-erro'
 import { enviarPushParaUsuario } from '@/lib/push'
 
@@ -355,6 +356,19 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
         creds,
       ).catch(e => { logErro('inbound:qualificacao', e, { contatoId: contato.id }, cleanUserId); return false })
       if (tratouQualificacao) return
+
+      /* Porteiro: saudação pura ("oi", "bom dia") com ninguém tendo
+         respondido ganha resposta curta por regra (sem IA paga), pra
+         janela de 24h não fechar. Só age se a loja ligou nas
+         configurações; pergunta de preço/estoque ele NÃO responde.
+         Se ele respondeu, a IA não responde por cima da saudação. */
+      const tratouPorteiro = await processarPorteiro(
+        supabase, cleanUserId,
+        { id: contato.id, nome: nomeContato, phone },
+        { conteudo, tarefaAtiva: !!estadoAtivo },
+        creds,
+      ).catch(e => { logErro('inbound:porteiro', e, { contatoId: contato.id }, cleanUserId); return false })
+      if (tratouPorteiro) return
 
       if (estadoAtivo) {
         /* Tarefa ativa: chama gerente/executar diretamente para evitar cadeia fire-and-forget */

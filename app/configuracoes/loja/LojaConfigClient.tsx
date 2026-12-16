@@ -26,6 +26,9 @@ type Config = {
   pix_tipo?: string | null
   pix_ativo?: boolean | null
   pix_disponivel?: boolean
+  porteiro_disponivel?: boolean
+  porteiro_ativo?: boolean | null
+  porteiro_mensagem?: string | null
 }
 
 function Toggle({ checked, onChange, label, desc }: { checked: boolean; onChange: (v: boolean) => void; label: string; desc: string }) {
@@ -75,6 +78,9 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
   const [pixTipo, setPixTipo]           = useState(config?.pix_tipo ?? 'cnpj')
   const [pixAtivo, setPixAtivo]         = useState(config?.pix_ativo ?? false)
   const pixDisponivel = config?.pix_disponivel !== false
+  const [porteiroAtivo, setPorteiroAtivo] = useState(config?.porteiro_ativo ?? false)
+  const [porteiroMensagem, setPorteiroMensagem] = useState(config?.porteiro_mensagem ?? '')
+  const porteiroDisponivel = config?.porteiro_disponivel ?? true
 
   // Conexão WhatsApp (Meta Cloud API)
   const [usaMeta, setUsaMeta]           = useState(config?.whatsapp_provider === 'meta')
@@ -136,6 +142,27 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
     if (error) showToast('Erro ao salvar: ' + error.message, false)
     else if (pixNaoSalvou) showToast('Salvei o resto, mas o Pix ainda não grava: falta a migration do fechamento Pix.', false)
     else showToast('Configurações salvas!')
+  }
+
+  /* Porteiro salva separado do resto: antes da migration as colunas
+     não existem e o erro vira "aguardando ativação", sem quebrar o
+     salvar das outras configurações. */
+  async function salvarPorteiro(ativo: boolean, mensagem: string) {
+    const anterior = porteiroAtivo
+    setPorteiroAtivo(ativo)
+    const { error } = await supabase
+      .from('loja_config')
+      .upsert({
+        user_id: user.id,
+        porteiro_ativo: ativo,
+        porteiro_mensagem: mensagem.trim().slice(0, 500) || null,
+      }, { onConflict: 'user_id' })
+    if (error) {
+      setPorteiroAtivo(anterior)
+      showToast('Porteiro aguardando ativação no sistema. Nada foi ligado ainda.', false)
+    } else {
+      showToast(ativo ? 'Porteiro ligado! Ele só responde saudação (oi, bom dia).' : 'Porteiro desligado.')
+    }
   }
 
   async function testarConexao() {
@@ -269,6 +296,31 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
             label="Agente proativo"
             desc="Envia mensagens automáticas baseadas no comportamento dos clientes"
           />
+          <div className={porteiroDisponivel ? '' : 'opacity-60'}>
+            <Toggle
+              checked={porteiroAtivo}
+              onChange={v => { if (porteiroDisponivel) salvarPorteiro(v, porteiroMensagem) }}
+              label="Porteiro do WhatsApp"
+              desc="Se o cliente mandar só um oi/bom dia e ninguém respondeu, ele responde curto na hora pra conversa não ficar no vácuo. Não fala preço nem estoque — quem atende de verdade é você."
+            />
+            {!porteiroDisponivel && (
+              <p className="text-xs text-amber-400 pb-3">Aguardando ativação no sistema — ainda não está respondendo ninguém.</p>
+            )}
+            {porteiroDisponivel && (
+              <div className="pb-3">
+                <label className={labelClass}>Mensagem do porteiro (opcional)</label>
+                <textarea
+                  className={`${inputClass} resize-none`}
+                  rows={2}
+                  maxLength={500}
+                  value={porteiroMensagem}
+                  onChange={e => setPorteiroMensagem(e.target.value)}
+                  onBlur={() => salvarPorteiro(porteiroAtivo, porteiroMensagem)}
+                  placeholder="Vazio = padrão: Bom dia! Tudo bem? Como posso te ajudar? (use {nome} pro nome do cliente)"
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Produtos */}
