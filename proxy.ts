@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
+import { billingEnforce, emailIsento, resumoAssinatura, type Assinatura } from '@/lib/assinatura'
 
 const protectedRoutes = [
   '/dashboard', '/clientes', '/vendas', '/calendario', '/estoque',
   '/compras', '/whatsapp', '/configuracoes', '/agentes', '/inteligencia',
-  '/ia', '/biblioteca', '/onboarding', '/campanhas', '/caixa', '/admin',
+  '/ia', '/biblioteca', '/onboarding', '/campanhas', '/caixa', '/admin', '/assinatura',
 ]
 const publicRoutes = ['/']
 
@@ -31,6 +32,38 @@ async function resolverClubeSlug(host: string): Promise<string | null> {
   } catch { /* ignora — trata como domínio normal */ }
   clubeCache.set(host, { slug, exp: Date.now() + 5 * 60_000 })
   return slug
+}
+
+/* ── Bloqueio gracioso por assinatura ──────────────────────────────────
+   Só com BILLING_ENFORCE=1. Loja sem acesso (trial vencido, inadimplente
+   fora da graça, cancelada após o período pago) é mandada pra /assinatura,
+   que continua acessível pra regularizar — dados não são apagados.
+   Fundador isento por env/coluna. Falha de infra ao consultar = não trava
+   ninguém (fail-open só pra erro de rede/banco, nunca pra estado conhecido).
+   Cache curto por usuário pra não bater no banco a cada navegação. */
+const assinaturaCache = new Map<string, { bloqueado: boolean; exp: number }>()
+async function assinaturaBloqueada(userId: string, email: string | null | undefined): Promise<boolean> {
+  if (!billingEnforce() || emailIsento(email)) return false
+  const c = assinaturaCache.get(userId)
+  if (c && c.exp > Date.now()) return c.bloqueado
+  let bloqueado = false
+  try {
+    const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/assinaturas?user_id=eq.${encodeURIComponent(userId)}&select=*&limit=1`
+    const res = await fetch(url, {
+      headers: {
+        apikey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? '',
+        Authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY ?? ''}`,
+      },
+      cache: 'no-store',
+    })
+    if (res.ok) {
+      const rows = await res.json()
+      const linha = (rows?.[0] ?? null) as Assinatura | null
+      bloqueado = resumoAssinatura(linha, { email }).bloqueado
+    }
+  } catch { /* infra fora do ar não pode trancar a loja */ }
+  assinaturaCache.set(userId, { bloqueado, exp: Date.now() + 60_000 })
+  return bloqueado
 }
 
 export default async function proxy(req: NextRequest) {
@@ -83,6 +116,12 @@ export default async function proxy(req: NextRequest) {
 
   if (isPublicRoute && user) {
     return NextResponse.redirect(new URL('/dashboard', req.nextUrl))
+  }
+
+  if (isProtectedRoute && user && !path.startsWith('/assinatura')) {
+    if (await assinaturaBloqueada(user.id, user.email)) {
+      return NextResponse.redirect(new URL('/assinatura?bloqueado=1', req.nextUrl))
+    }
   }
 
   return response

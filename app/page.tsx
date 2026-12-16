@@ -3,6 +3,7 @@ import type { Metadata } from 'next'
 import { Wordmark } from '@/app/components/Wordmark'
 import { Sora } from 'next/font/google'
 import { createClient } from '@/lib/supabase/server'
+import { IMPLANTACAO_PRECO, PLANOS as PLANOS_LIB } from '@/lib/assinatura'
 
 const display = Sora({ subsets: ['latin'], weight: ['600', '700', '800'] })
 
@@ -11,19 +12,15 @@ export const metadata: Metadata = {
   description: 'O Terny transforma os clientes que você já tem em vendas: acha quem quer cada produto, monta a campanha e fala no WhatsApp por você. Feito pra loja de roupas.',
 }
 
-/* Planos — ajuste os preços aqui quando definir o billing */
-const PLANOS = [
-  {
-    nome: 'Essencial', preco: '97', destaque: false,
-    desc: 'Comece a vender mais com a base que você já tem.',
-    itens: ['Oportunidades do dia (produto × cliente certo)', 'Plano de vendas diário', 'Atendimento no WhatsApp', 'Importar clientes e estoque em minutos'],
-  },
-  {
-    nome: 'Pro', preco: '197', destaque: true,
-    desc: 'A loja no automático — campanhas, aprendizado e tudo incluso.',
-    itens: ['Tudo do Essencial', 'Consultora de Campanhas', 'Lembretes e pós-venda automáticos', 'Aniversário automático', 'Aprende o que vende na sua loja'],
-  },
-]
+/* Planos: preço e itens vêm de lib/assinatura (fonte única — landing,
+   tela de assinatura e checkout mostram/cobram o mesmo valor). */
+const PLANOS = (['essencial', 'pro'] as const).map(id => ({
+  nome: PLANOS_LIB[id].nome,
+  preco: String(PLANOS_LIB[id].preco),
+  destaque: id === 'pro',
+  desc: PLANOS_LIB[id].descricao,
+  itens: PLANOS_LIB[id].itens,
+}))
 
 export default async function LandingPage() {
   const supabase = await createClient()
@@ -189,7 +186,7 @@ export default async function LandingPage() {
       <section id="planos" className="max-w-4xl mx-auto px-6 py-20">
         <div className="text-center mb-12">
           <h2 className={`${display.className} text-3xl sm:text-4xl font-bold tracking-tight`}>Planos</h2>
-          <p className="text-zinc-400 mt-3">Comece hoje. Cancele quando quiser.</p>
+          <p className="text-zinc-400 mt-3">14 dias grátis pra testar. Cancele quando quiser, direto no painel.</p>
         </div>
         <div className="grid sm:grid-cols-2 gap-5">
           {PLANOS.map(p => (
@@ -215,7 +212,7 @@ export default async function LandingPage() {
             </div>
           ))}
         </div>
-        <p className="text-center text-xs text-zinc-600 mt-5">O custo das mensagens do WhatsApp (Meta) pode ser à parte, dependendo do plano.</p>
+        <p className="text-center text-xs text-zinc-600 mt-5">14 dias de teste grátis, sem cartão. Implantação assistida de R$ {IMPLANTACAO_PRECO} (única), isenta pros primeiros pilotos. Mensagens de campanha acima da franquia do plano são à parte, sempre com aviso antes.</p>
       </section>
 
       {/* CTA final */}
