@@ -248,6 +248,14 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
       .eq('id', contato.id)
   }
 
+  /* Áudio de cliente nasce aguardando transcrição da Muse (fila da
+     portinha /api/agente/audios/pendentes). Sem pedido pra digitar:
+     a Muse ouve, transcreve e responde o cliente. */
+  if (direcao === 'recebida' && (tipo === 'audio' || tipo === 'ptt')) {
+    const aud = ((payloadSemCreds.audio ?? {}) as Record<string, unknown>)
+    payloadSemCreds.audio = { ...aud, transcricao_status: 'pendente' }
+  }
+
   /* Insere mensagem */
   await supabase.from('whatsapp_mensagens').upsert(
     {
@@ -332,13 +340,10 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
     const estadoAtivo = estadosAtivos?.[0] ?? null
 
     if (tipo === 'audio' || tipo === 'ptt') {
-      /* Áudio: responde imediatamente pedindo para digitar */
-      const nomeCliente = senderName?.split(' ')[0] ?? 'você'
-      sendWhatsAppMessage({
-        phone,
-        message: `Oi ${nomeCliente}! 😊 Por enquanto não consigo ouvir áudios. Pode escrever sua mensagem por texto? Vai ser mais rápido pra te responder! 🙏`,
-        creds,
-      }).catch(() => null)
+      /* Áudio: nada de pedir pra digitar. Fica na fila de transcrição
+         (raw.audio.transcricao_status='pendente'); a Muse do lojista
+         ouve pela portinha, devolve a transcrição e responde o cliente.
+         O push pro dono já saiu acima. */
     } else if (tipo === 'texto' && conteudo) {
       /* Qualificação automática (3 perguntas) -- roda ANTES do atendimento
          normal de IA. Se tratar a mensagem (disparou, avançou etapa ou

@@ -12,7 +12,8 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { enviarOferta } from '@/lib/agentes/envio'
 import { getLoja } from '@/lib/loja'
-import { normalizarTelefoneBR, primeiroNome } from '@/lib/whatsapp'
+import { normalizarTelefoneBR, primeiroNome, sendWhatsAppMessage } from '@/lib/whatsapp'
+import { audioDoRaw, audioPendente, janela24hAberta, rawComErroTranscricao, rawComTranscricao, validarTranscricao } from '@/lib/audio-transcricao'
 import { montarNfcePayload, type FiscalCfg } from '@/lib/fiscal/nfce'
 import { ambienteDaLoja, consultarNfce, emitirNfce } from '@/lib/fiscal/focus'
 import { ipDaRequisicao, rateLimit } from '@/lib/rate-limit'
@@ -488,4 +489,149 @@ export async function marcarFotoErro(ctx: ContextoAgente, id: string, motivo: st
   if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
   await auditar(ctx, 'foto_melhoria_erro', null, null, { foto_id: id, motivo: motivo.slice(0, 500) })
   return NextResponse.json({ ok: true, foto_id: id, status_foto: 'erro' })
+}
+
+
+/* ── Áudio do cliente: Muse ouve, transcreve e responde ──────────
+   Sem IA paga nova: o áudio fica pendente na conversa, a Muse do
+   lojista baixa pelo audio_url, transcreve com a inteligência dela
+   e devolve o texto. A resposta ao cliente sai pela portinha só com
+   a janela de 24h aberta; fora dela, erro honesto (nada de template
+   por cima da resposta). Quem aprova o texto é o dono, na conversa
+   com a Muse — a portinha só executa. */
+
+const COLUNAS_MSG_AUDIO = 'id, contato_id, direcao, tipo, conteudo, timestamp, raw'
+
+export async function listarAudiosPendentes(ctx: ContextoAgente) {
+  const desde = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+  const { data, error } = await ctx.admin.from('whatsapp_mensagens')
+    .select(COLUNAS_MSG_AUDIO)
+    .eq('user_id', ctx.userId).eq('direcao', 'recebida').in('tipo', ['audio', 'ptt'])
+    .gte('timestamp', desde)
+    .order('timestamp', { ascending: true }).limit(100)
+  if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
+  const pendentes = (data ?? []).filter((m: Record<string, unknown>) => audioPendente(m)).slice(0, 20)
+
+  const audios = []
+  for (const m of pendentes) {
+    const [{ data: contato }, { data: contexto }] = await Promise.all([
+      ctx.admin.from('whatsapp_contatos').select('id, nome, phone, cliente_id')
+        .eq('user_id', ctx.userId).eq('id', m.contato_id).maybeSingle(),
+      ctx.admin.from('whatsapp_mensagens').select('direcao, tipo, conteudo, timestamp, raw')
+        .eq('user_id', ctx.userId).eq('contato_id', m.contato_id)
+        .order('timestamp', { ascending: false }).limit(10),
+    ])
+    audios.push({
+      id: m.id,
+      contato_id: m.contato_id,
+      contato_nome: contato?.nome ?? null,
+      contato_phone: contato?.phone ?? null,
+      cliente_id: contato?.cliente_id ?? null,
+      audio_url: audioDoRaw(m.raw).audioUrl ?? null,
+      timestamp: m.timestamp,
+      /* Últimas mensagens da conversa (mais antiga → mais nova), pra
+         Muse entender o áudio no contexto e responder certo. */
+      contexto: (contexto ?? []).reverse().map((c: Record<string, unknown>) => ({
+        direcao: c.direcao, tipo: c.tipo, timestamp: c.timestamp,
+        conteudo: c.tipo === 'audio'
+          ? ((audioDoRaw(c.raw).transcricao as string | undefined) ?? '🎵 Áudio (sem transcrição)')
+          : c.conteudo,
+      })),
+    })
+  }
+  return NextResponse.json({ ok: true, audios })
+}
+
+async function mensagemAudioDaLoja(ctx: ContextoAgente, id: string) {
+  const { data, error } = await ctx.admin.from('whatsapp_mensagens')
+    .select(COLUNAS_MSG_AUDIO)
+    .eq('user_id', ctx.userId).eq('id', id).maybeSingle()
+  return { msg: data, error }
+}
+
+export async function salvarTranscricaoAudio(ctx: ContextoAgente, id: string, corpo: unknown) {
+  const v = validarTranscricao((corpo as { transcricao?: unknown } | null)?.transcricao)
+  if (!v.ok) return NextResponse.json({ ok: false, erro: v.erro }, { status: 422 })
+  const { msg, error } = await mensagemAudioDaLoja(ctx, id)
+  if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
+  if (!msg || (msg.tipo !== 'audio' && msg.tipo !== 'ptt')) {
+    return NextResponse.json({ ok: false, erro: 'Áudio não encontrado nesta loja.' }, { status: 404 })
+  }
+  const agora = new Date().toISOString()
+  const { error: erroUpdate } = await ctx.admin.from('whatsapp_mensagens')
+    .update({ conteudo: v.texto, raw: rawComTranscricao(msg.raw, v.texto, agora) })
+    .eq('user_id', ctx.userId).eq('id', id)
+  if (erroUpdate) return NextResponse.json({ ok: false, erro: erroUpdate.message }, { status: 500 })
+
+  /* Se o áudio ainda é a última mensagem, a lista de conversas mostra
+     o que o cliente falou em vez de só "🎵 Áudio". */
+  const { data: contato } = await ctx.admin.from('whatsapp_contatos')
+    .select('id, ultima_mensagem_at').eq('user_id', ctx.userId).eq('id', msg.contato_id).maybeSingle()
+  if (contato && contato.ultima_mensagem_at === msg.timestamp) {
+    await ctx.admin.from('whatsapp_contatos')
+      .update({ ultima_mensagem: `🎵 ${v.texto.slice(0, 120)}` })
+      .eq('user_id', ctx.userId).eq('id', msg.contato_id)
+  }
+  await auditar(ctx, 'audio_transcrito', null, null, { mensagem_id: id, contato_id: msg.contato_id })
+  return NextResponse.json({ ok: true, id, transcricao: v.texto, contato_id: msg.contato_id })
+}
+
+export async function marcarAudioErro(ctx: ContextoAgente, id: string, motivo: string) {
+  const { msg, error } = await mensagemAudioDaLoja(ctx, id)
+  if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
+  if (!msg) return NextResponse.json({ ok: false, erro: 'Áudio não encontrado nesta loja.' }, { status: 404 })
+  const { error: erroUpdate } = await ctx.admin.from('whatsapp_mensagens')
+    .update({ raw: rawComErroTranscricao(msg.raw, motivo || 'não deu pra transcrever', new Date().toISOString()) })
+    .eq('user_id', ctx.userId).eq('id', id)
+  if (erroUpdate) return NextResponse.json({ ok: false, erro: erroUpdate.message }, { status: 500 })
+  await auditar(ctx, 'audio_transcricao_erro', null, null, { mensagem_id: id, motivo: motivo.slice(0, 500) })
+  return NextResponse.json({ ok: true, id, transcricao_status: 'erro' })
+}
+
+/* Responder o cliente pela portinha (texto que o dono aprovou com a
+   Muse). Só janela aberta; grava no histórico como origem 'muse'. */
+export async function responderWhatsappAgente(ctx: ContextoAgente, corpo: unknown) {
+  const c = (corpo ?? {}) as { contato_id?: unknown; texto?: unknown }
+  const contatoId = typeof c.contato_id === 'string' ? c.contato_id : ''
+  const texto = typeof c.texto === 'string' ? c.texto.trim() : ''
+  if (!contatoId || !texto) {
+    return NextResponse.json({ ok: false, erro: 'Envie contato_id e texto.' }, { status: 422 })
+  }
+  if (texto.length > 2000) return NextResponse.json({ ok: false, erro: 'Texto longo demais (máx. 2000).' }, { status: 422 })
+
+  const { data: contato } = await ctx.admin.from('whatsapp_contatos')
+    .select('id, nome, phone').eq('user_id', ctx.userId).eq('id', contatoId).maybeSingle()
+  if (!contato?.phone) return NextResponse.json({ ok: false, erro: 'Contato não encontrado nesta loja.' }, { status: 404 })
+
+  const { data: ultima } = await ctx.admin.from('whatsapp_mensagens')
+    .select('timestamp').eq('user_id', ctx.userId).eq('contato_id', contatoId)
+    .eq('direcao', 'recebida').order('timestamp', { ascending: false }).limit(1).maybeSingle()
+  if (!janela24hAberta(ultima?.timestamp, Date.now())) {
+    return NextResponse.json(
+      { ok: false, erro: 'Janela de 24h fechada: texto livre não pode ser enviado. Avise o dono pra usar template aprovado.' },
+      { status: 409 },
+    )
+  }
+
+  const loja = await getLoja(ctx.admin, ctx.userId).catch(() => null)
+  let messageId: string | undefined
+  try {
+    messageId = (await sendWhatsAppMessage({
+      phone: contato.phone, message: texto, creds: loja?.creds, userId: ctx.userId,
+    })).messageId
+  } catch (e) {
+    return NextResponse.json({ ok: false, erro: e instanceof Error ? e.message : 'falha no envio' }, { status: 502 })
+  }
+
+  const timestamp = new Date().toISOString()
+  await ctx.admin.from('whatsapp_mensagens').insert({
+    user_id: ctx.userId, contato_id: contatoId, message_id: messageId ?? null,
+    direcao: 'enviada', tipo: 'texto', conteudo: texto,
+    status: 'enviada', timestamp, raw: { origem: 'muse' },
+  })
+  await ctx.admin.from('whatsapp_contatos')
+    .update({ ultima_mensagem: texto, ultima_mensagem_at: timestamp })
+    .eq('user_id', ctx.userId).eq('id', contatoId)
+  await auditar(ctx, 'whatsapp_resposta_muse', null, null, { contato_id: contatoId })
+  return NextResponse.json({ ok: true, contato_id: contatoId, message_id: messageId ?? null })
 }
