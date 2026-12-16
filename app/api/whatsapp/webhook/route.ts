@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
 import { processarEventoInbound } from '@/lib/whatsapp-inbound'
 import { getLoja } from '@/lib/loja'
+import { segredoConfere } from '@/lib/seguranca'
 
 /* Webhook Z-API (gateway não-oficial / legado).
    A Z-API entrega cada mensagem como um objeto raiz já no formato que
@@ -11,10 +12,9 @@ import { getLoja } from '@/lib/loja'
 
 export async function POST(request: NextRequest) {
   try {
-    /* Validação de origem: se ZAPI_WEBHOOK_TOKEN estiver configurado, o
-       webhook só aceita chamadas com ?token=<valor> na URL. */
-    const tokenEsperado = process.env.ZAPI_WEBHOOK_TOKEN
-    if (tokenEsperado && request.nextUrl.searchParams.get('token') !== tokenEsperado) {
+    /* Validação de origem fail-closed: sem ZAPI_WEBHOOK_TOKEN no
+       servidor, ninguém injeta mensagem em loja nenhuma pela URL. */
+    if (!segredoConfere(request.nextUrl.searchParams.get('token'), process.env.ZAPI_WEBHOOK_TOKEN)) {
       return new NextResponse('Unauthorized', { status: 401 })
     }
 

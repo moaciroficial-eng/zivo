@@ -1,12 +1,16 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { createClient as createServerClient } from '@/lib/supabase/server'
 
 const INSTANCE = process.env.ZAPI_INSTANCE_ID
 const TOKEN    = process.env.ZAPI_TOKEN
 const BASE     = `https://api.z-api.io/instances/${INSTANCE}/token/${TOKEN}`
 
 export async function GET(request: NextRequest) {
+  const supabaseServer = await createServerClient()
+  const { data: { user } } = await supabaseServer.auth.getUser()
+  if (!user) return NextResponse.json({ photo: null }, { status: 401 })
   const phone = request.nextUrl.searchParams.get('phone')
   const contatoId = request.nextUrl.searchParams.get('contatoId')
   if (!phone || !INSTANCE || !TOKEN) return NextResponse.json({ photo: null })
@@ -26,7 +30,7 @@ export async function GET(request: NextRequest) {
         process.env.NEXT_PUBLIC_SUPABASE_URL!,
         process.env.SUPABASE_SERVICE_ROLE_KEY
       )
-      await supabase.from('whatsapp_contatos').update({ foto_url: photo }).eq('id', contatoId)
+      await supabase.from('whatsapp_contatos').update({ foto_url: photo }).eq('id', contatoId).eq('user_id', user.id)
     }
 
     return NextResponse.json({ photo })

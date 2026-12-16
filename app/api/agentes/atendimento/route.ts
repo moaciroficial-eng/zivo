@@ -1,4 +1,5 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { sendWhatsAppMessage, sendWhatsAppImage, humanoAtivoNaConversa, primeiroNome, marcarComoLida } from '@/lib/whatsapp'
@@ -111,8 +112,7 @@ export async function POST(request: NextRequest) {
 }
 
 async function handleAtendimento(request: NextRequest) {
-  const secret = process.env.WEBHOOK_SECRET
-  if (secret && request.headers.get('authorization') !== `Bearer ${secret}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.WEBHOOK_SECRET)) {
     return NextResponse.json({ ok: false }, { status: 401 })
   }
 

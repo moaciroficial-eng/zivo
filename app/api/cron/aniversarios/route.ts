@@ -1,4 +1,5 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse } from 'next/server'
 import { type WhatsAppCreds } from '@/lib/whatsapp'
 import { enviarOferta } from '@/lib/agentes/envio'
@@ -52,7 +53,7 @@ async function enviarEHistorico(
 
 export async function GET(request: NextRequest) {
   /* Só a Vercel (cron) pode chamar quando CRON_SECRET está configurado */
-  if (process.env.CRON_SECRET && request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.CRON_SECRET)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

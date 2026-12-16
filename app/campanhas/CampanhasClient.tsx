@@ -213,8 +213,10 @@ export default function CampanhasClient({ campanhas: campanhasInit, datas = [] }
   /* ─── foto ─── */
   async function uploadFoto(file: File): Promise<string | null> {
     const supabase = createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return null
     const ext = (file.name.split('.').pop() || 'jpg').toLowerCase()
-    const path = `campanhas/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
+    const path = `campanhas/${user.id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
     const { error } = await supabase.storage.from('biblioteca').upload(path, file, { contentType: file.type || 'image/jpeg' })
     if (error) return null
     return supabase.storage.from('biblioteca').getPublicUrl(path).data.publicUrl

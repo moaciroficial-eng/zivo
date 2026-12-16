@@ -1,11 +1,12 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse } from 'next/server'
 import { lojasAtivas } from '@/lib/loja'
 
 export const maxDuration = 120
 
 export async function GET(request: NextRequest) {
-  if (process.env.CRON_SECRET && request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.CRON_SECRET)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

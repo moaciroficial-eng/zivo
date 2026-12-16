@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { sendWhatsAppMessage, normalizarTelefoneBR } from '@/lib/whatsapp'
@@ -14,7 +15,7 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
 export async function POST(request: NextRequest) {
   /* Endpoint interno — só o webhook (com o secret) pode chamar */
-  if (process.env.WEBHOOK_SECRET && request.headers.get('authorization') !== `Bearer ${process.env.WEBHOOK_SECRET}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.WEBHOOK_SECRET)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

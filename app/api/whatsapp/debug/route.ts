@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 
 const BASE_URL = process.env.EVOLUTION_API_URL?.replace(/\/$/, '')
 const API_KEY  = process.env.EVOLUTION_API_KEY
@@ -20,7 +21,11 @@ async function evo(method: string, path: string, body?: unknown) {
   return { status: res.status, body: parsed }
 }
 
-export async function GET(_request: NextRequest) {
+export async function GET(request: NextRequest) {
+  /* Legado Evolution: apaga/recria instância — nunca sem segredo. */
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.WEBHOOK_SECRET)) {
+    return NextResponse.json({ ok: false }, { status: 401 })
+  }
   const log: Record<string, unknown> = { config: { BASE_URL, INSTANCE } }
 
   log['1_delete']  = await evo('DELETE', `/instance/delete/${INSTANCE}`)

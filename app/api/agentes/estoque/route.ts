@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { autorizadoPorSegredo } from '@/lib/seguranca'
 import { NextRequest, NextResponse } from 'next/server'
 
 type TamanhoItem = { tamanho: string; qtd: number }
@@ -20,8 +21,7 @@ async function buscar(supabase: any, userId: string, campo: 'marca' | 'nome', va
 }
 
 export async function POST(request: NextRequest) {
-  const secret = process.env.WEBHOOK_SECRET
-  if (secret && request.headers.get('authorization') !== `Bearer ${secret}`) {
+  if (!autorizadoPorSegredo(request.headers.get('authorization'), process.env.WEBHOOK_SECRET)) {
     return NextResponse.json({ ok: false }, { status: 401 })
   }
 

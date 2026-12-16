@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
     /* 2. Fallback: acha pelo telefone do cliente; se não existir contato, CRIA
        (assim a venda de balcão vira um contato e aparece no WhatsApp do Terny). */
     const { data: cliente } = await admin
-      .from('clientes').select('telefone, nome').eq('id', clienteId).maybeSingle()
+      .from('clientes').select('telefone, nome').eq('id', clienteId).eq('user_id', user.id).maybeSingle()
 
     if (cliente?.telefone) {
       const phoneLast = cliente.telefone.replace(/\D/g, '').slice(-8)
