@@ -2567,6 +2567,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                             </p>
                           )}
                           <div className={`flex items-center justify-end gap-1 mt-0.5 text-[10px] ${enviada ? 'text-[#E0B36A]' : 'text-zinc-500'}`}>
+                            {enviada && raw?.origem === 'porteiro' && (
+                              <span title="Resposta automática do porteiro (só saudação)">🚪 porteiro ·</span>
+                            )}
                             {fmtTime(m.timestamp)}
                             {enviada && (
                               m.status === 'falhou' ? (
