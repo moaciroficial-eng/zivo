@@ -4,7 +4,8 @@
    com a inteligência dela e devolve o texto pela portinha. O Terny
    guarda a transcrição na própria mensagem (raw.audio), mostra na
    conversa e a Muse lê o contexto pra responder o cliente.
-   Sem coluna nova: raw já guarda audioUrl, guarda a transcrição junto. */
+   Sem coluna nova: raw já guarda audioUrl, guarda a transcrição junto.
+   (rebuild do preview: erro de fonte do Google no Turbopack, alheio a esta mudança) */
 
 export type StatusTranscricao = 'pendente' | 'pronta' | 'erro'
 
