@@ -7,9 +7,9 @@ import { createClient } from '@/lib/supabase/server'
 const display = Fraunces({ subsets: ['latin'], weight: ['500', '600'] })
 
 export const metadata: Metadata = {
-  title: 'Terny — inteligência comercial para o varejo de moda',
+  title: 'Terny — o ecossistema para você vender mais',
   description:
-    'O Terny conecta atendimento, estoque, clientes e metas em uma plataforma de inteligência comercial: vende pelo WhatsApp com dados reais e mostra o resultado gerado.',
+    'O Terny é o ecossistema criado para o dono de loja de roupa vender mais: atendimento, estoque, clientes, campanhas e metas trabalhando juntos pelo mesmo resultado.',
 }
 
 /* Planos do modelo de negócio (16/12/2026): inteligência dentro do Terny,
@@ -145,16 +145,16 @@ export default async function LandingPage() {
         <div className="relative max-w-4xl mx-auto px-6 pt-24 pb-20 text-center">
           <div className="mx-auto mb-8 h-px w-24 bg-gradient-to-r from-transparent via-[#C79A54] to-transparent" />
           <span className="inline-flex items-center gap-2 text-xs font-medium text-zinc-300 bg-white/5 border border-white/10 rounded-full px-3.5 py-1.5 mb-7">
-            Inteligência comercial para o varejo de moda
+            O ecossistema de vendas da sua loja de roupa
           </span>
           <h1 className={`${display.className} text-[2.6rem] sm:text-[4rem] font-semibold tracking-[-0.02em] leading-[1.05]`}>
-            Sua operação vendendo<br />
-            <span className="italic text-[#E0B36A]">com inteligência</span>
+            Você vai<br />
+            <span className="italic text-[#E0B36A]">vender mais.</span>
           </h1>
           <p className="text-lg sm:text-xl text-zinc-400 mt-7 max-w-2xl mx-auto leading-relaxed">
-            O Terny transforma estoque, clientes e conversas em resultado: atendimento
-            inteligente no WhatsApp com <span className="text-zinc-100">dados reais</span>, campanhas
-            direcionadas e um plano comercial construído todos os dias para a sua meta.
+            O Terny é um <span className="text-zinc-100">ecossistema completo</span> para o dono de loja
+            de roupa vender mais. Atendimento, estoque, clientes, campanhas e metas
+            trabalhando juntos, todos os dias, pelo mesmo objetivo: <span className="text-zinc-100">resultado</span>.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mt-10">
             <Link href={cta} className="group w-full sm:w-auto text-center font-semibold bg-[#C79A54] text-[#16151A] hover:bg-[#E0B36A] rounded-full px-8 py-4 transition shadow-2xl shadow-[#3a2c14]/40">
@@ -162,7 +162,7 @@ export default async function LandingPage() {
             </Link>
             <a href="#como-funciona" className="w-full sm:w-auto text-center text-zinc-200 border border-white/10 hover:border-[#C79A54]/50 bg-white/[0.02] rounded-full px-8 py-4 transition">Ver como funciona</a>
           </div>
-          <p className="text-xs text-zinc-500 mt-5">Inteligência integrada à plataforma · dados reais da operação · você no controle das decisões</p>
+          <p className="text-xs text-zinc-500 mt-5">Um ecossistema · uma meta · você no controle das decisões</p>
         </div>
       </section>
 
@@ -170,7 +170,7 @@ export default async function LandingPage() {
       <section id="como-funciona" className="max-w-5xl mx-auto px-6 py-20">
         <div className="text-center mb-12">
           <p className="text-sm font-semibold text-[#E0B36A] mb-2">Como funciona</p>
-          <h2 className={`${display.className} text-3xl sm:text-4xl font-semibold tracking-tight`}>Uma plataforma. Uma operação mais inteligente.</h2>
+          <h2 className={`${display.className} text-3xl sm:text-4xl font-semibold tracking-tight`}>Tudo conectado para vender mais.</h2>
         </div>
         <div className="grid sm:grid-cols-3 gap-4">
           {PASSOS.map(p => (
@@ -206,9 +206,9 @@ export default async function LandingPage() {
       <section id="o-que-faz" className="max-w-5xl mx-auto px-6 py-20">
         <div className="text-center mb-12">
           <p className="text-sm font-semibold text-[#E0B36A] mb-2">O que o Terny faz</p>
-          <h2 className={`${display.className} text-3xl sm:text-4xl font-semibold tracking-tight`}>Muito além da gestão.<br className="hidden sm:block" /> Inteligência para vender mais.</h2>
+          <h2 className={`${display.className} text-3xl sm:text-4xl font-semibold tracking-tight`}>Não é uma ferramenta isolada.<br className="hidden sm:block" /> É um ecossistema para vender mais.</h2>
           <p className="text-zinc-400 mt-3 max-w-xl mx-auto">
-            Clientes, estoque e histórico comercial convertidos em ação: quem abordar, o que oferecer e o momento certo para vender.
+            Cada parte do Terny existe por um único motivo: fazer sua loja vender mais. O que está dentro é o caminho — a promessa é o resultado.
           </p>
         </div>
         <div className="grid sm:grid-cols-2 gap-4">
@@ -221,8 +221,8 @@ export default async function LandingPage() {
           ))}
         </div>
         <p className="text-center text-sm text-zinc-400 mt-10 max-w-2xl mx-auto leading-relaxed">
-          Desenvolvido e validado em uma operação real de varejo de moda.
-          Cada recurso do Terny nasce de uma necessidade comercial concreta e entrega resultado mensurável.
+          Desenvolvido e validado dentro de uma loja de roupa real.
+          No Terny, recurso nenhum existe por existir: tudo precisa ajudar você a vender mais.
         </p>
       </section>
 
@@ -286,10 +286,10 @@ export default async function LandingPage() {
           <div className="absolute inset-0 bg-[radial-gradient(60%_100%_at_50%_0%,rgba(199,154,84,0.18),transparent)]" />
           <div className="relative">
             <div className="mx-auto mb-6 h-px w-24 bg-gradient-to-r from-transparent via-[#C79A54] to-transparent" />
-            <h2 className={`${display.className} text-3xl sm:text-4xl font-semibold tracking-tight`}>Sua operação vendendo<br className="hidden sm:block" /> todos os dias.</h2>
+            <h2 className={`${display.className} text-3xl sm:text-4xl font-semibold tracking-tight`}>Pronto para<br className="hidden sm:block" /> vender mais?</h2>
             <p className="text-zinc-400 mt-3 max-w-lg mx-auto">
-              Conecte sua operação, ative o WhatsApp e acompanhe a inteligência
-              do Terny transformar conversas em vendas e resultado.
+              Entre para o ecossistema criado para o dono de loja de roupa
+              vender mais — e acompanhe o resultado acontecendo.
             </p>
             <Link href={cta} className="inline-flex items-center gap-1.5 mt-8 font-semibold bg-[#C79A54] text-[#16151A] hover:bg-[#E0B36A] rounded-full px-9 py-4 transition">
               {user ? 'Acessar o painel' : 'Criar minha conta'} →
