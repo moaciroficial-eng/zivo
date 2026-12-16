@@ -2479,10 +2479,13 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                         {m.tipo === 'video' && videoUrl && (
                           <video controls src={videoUrl} className="max-w-full max-h-64" />
                         )}
-                        {/* Áudio */}
+                        {/* Áudio + transcrição da Muse (quando pronta) */}
                         {m.tipo === 'audio' && audioUrl && (
                           <div className="px-3 pt-2">
                             <audio controls src={audioUrl} className="w-full h-8" />
+                            {(raw?.audio as Record<string, unknown> | undefined)?.transcricao_status === 'pendente' && !enviada && (
+                              <p className="text-[11px] opacity-60 pt-1">🎧 Muse ouvindo e transcrevendo…</p>
+                            )}
                           </div>
                         )}
                         {/* Documento */}
@@ -2506,6 +2509,9 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
 
                         {/* Texto / legenda */}
                         <div className="px-3 py-2">
+                          {mostrarTexto && m.tipo === 'audio' && (
+                            <p className="text-[10px] font-semibold opacity-60 pb-0.5">🎧 Transcrição</p>
+                          )}
                           {mostrarTexto && (
                             <p className="whitespace-pre-wrap break-words leading-snug">
                               {botaoTocado ? <>👆 Tocou em: <span className="font-semibold">{botaoTocado}</span></> : m.conteudo}
