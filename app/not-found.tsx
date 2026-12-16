@@ -2,7 +2,7 @@ import Link from 'next/link'
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center px-6">
+    <div className="min-h-screen bg-[#0B0B0D] text-white flex items-center justify-center px-6">
       <div className="text-center max-w-md">
         <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#C79A54]/20 to-[#A67C3D]/20 border border-[#C79A54]/20 flex items-center justify-center mx-auto mb-6">
           <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="text-[#C79A54]">

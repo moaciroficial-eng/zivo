@@ -3,6 +3,11 @@ import { createClient } from '@/lib/supabase/server'
 import { getModo } from '@/lib/modo'
 import ConferenciaClient from './ConferenciaClient'
 
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = { title: 'Conferência de recebimento — Terny' }
+
+
 export default async function ConferenciaPage({
   params,
 }: {

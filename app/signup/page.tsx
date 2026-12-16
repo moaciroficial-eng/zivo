@@ -4,21 +4,18 @@ import { useActionState } from 'react'
 import Link from 'next/link'
 import { signup } from '@/app/actions/auth'
 import { Wordmark } from '@/app/components/Wordmark'
+import { LogoMark } from '@/app/components/LogoMark'
 
 export default function SignupPage() {
   const [state, action, pending] = useActionState(signup, undefined)
 
   return (
-    <main className="min-h-screen bg-[#09090b] flex items-center justify-center px-4 py-12">
+    <main className="min-h-screen bg-[#0B0B0D] flex items-center justify-center px-4 py-12">
       <div className="w-full max-w-sm">
 
         {/* Logo */}
         <div className="flex flex-col items-center mb-10">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#C79A54] to-[#A67C3D] flex items-center justify-center shadow-lg shadow-[#C79A54]/30 mb-4">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <circle cx="12" cy="12" r="8" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeDasharray="43 7" transform="rotate(-46 12 12)" />
-            </svg>
-          </div>
+          <LogoMark size={48} className="mb-4" />
           <h1 className="text-white"><Wordmark className="text-2xl" /></h1>
           <p className="text-sm text-zinc-400 mt-1">Crie sua conta gratuitamente</p>
         </div>

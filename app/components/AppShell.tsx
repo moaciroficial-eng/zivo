@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { Wordmark } from '@/app/components/Wordmark'
+import { LogoMark } from '@/app/components/LogoMark'
 import Sidebar from './Sidebar'
 import MobileTabBar from './MobileTabBar'
 
@@ -24,7 +25,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const telaCheia = pathname.startsWith('/whatsapp') || pathname.startsWith('/caixa')
 
   return (
-    <div className="relative min-h-screen bg-[#09090b] text-white overflow-x-hidden">
+    <div className="relative min-h-screen bg-[#0B0B0D] text-[#F4EFE7] overflow-x-hidden">
       {/* Mobile overlay */}
       <div
         className={`fixed inset-0 bg-black/60 z-40 backdrop-blur-sm lg:hidden transition-opacity duration-300 ${
@@ -38,7 +39,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main content — no margin on mobile (sidebar is off-screen), ml-60 on desktop */}
       <div className="lg:ml-60 flex flex-col min-h-screen">
         {/* Mobile top bar */}
-        <div className="lg:hidden sticky top-0 z-20 flex items-center gap-3 px-4 py-3 bg-zinc-950/95 border-b border-zinc-800/60 backdrop-blur-md">
+        <div className="lg:hidden sticky top-0 z-20 flex items-center gap-3 px-4 py-3 bg-[#0B0B0D]/95 border-b border-[#C79A54]/10 backdrop-blur-md">
           <button
             onClick={() => setSidebarOpen(true)}
             aria-label="Abrir menu"
@@ -49,13 +50,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </svg>
           </button>
           <Link href="/dashboard" className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-[#141317] flex items-center justify-center shadow-md shadow-black/30">
-              <svg width="16" height="16" viewBox="0 0 32 32" fill="none">
-                <path d="M16 9 L16 23" stroke="#C79A54" strokeWidth="2.7" strokeLinecap="round" />
-                <path d="M10.5 13 L21.5 13" stroke="#C79A54" strokeWidth="2.7" strokeLinecap="round" />
-              </svg>
-            </div>
-            <Wordmark className="text-white text-lg" />
+            <LogoMark size={28} />
+            <Wordmark className="text-[#F4EFE7] text-lg" />
           </Link>
         </div>
 
