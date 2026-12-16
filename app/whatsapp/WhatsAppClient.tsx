@@ -20,6 +20,9 @@ type Contato = {
   nao_lidas: number
   cliente_id?: string | null
   lead_qualificado?: boolean
+  atendimento_modo?: 'muse' | 'humano' | null
+  atendimento_assumido_em?: string | null
+  atendimento_devolvido_em?: string | null
 }
 
 type ClienteMini = {
@@ -405,6 +408,39 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   const [templateNomePorCtxId, setTemplateNomePorCtxId] = useState<Map<string, string | null>>(new Map())
 
   const selectedContato = contatos.find(c => c.id === selectedId) ?? null
+  const [alternandoAtendimento, setAlternandoAtendimento] = useState(false)
+  /* Humano assumiu na prática: mensagem manual (sem origem da Muse)
+     nas últimas 12h — mesmo sem apertar Assumir, o agente para. */
+  const humanoManualRecente = mensagens.some(m => {
+    if (m.direcao !== 'enviada') return false
+    const origem = (m.raw as Record<string, unknown> | null | undefined)?.origem
+    if (origem && origem !== 'humano') return false
+    const t = new Date(m.timestamp).getTime()
+    const devolvido = selectedContato?.atendimento_devolvido_em
+      ? new Date(selectedContato.atendimento_devolvido_em).getTime() : NaN
+    return Date.now() - t < 12 * 60 * 60 * 1000 && !(Number.isFinite(devolvido) && t <= devolvido)
+  })
+  const humanoNoComando = selectedContato?.atendimento_modo === 'humano' || humanoManualRecente
+  async function alternarAtendimento() {
+    if (!selectedContato || alternandoAtendimento) return
+    const assumir = selectedContato.atendimento_modo !== 'humano'
+    setAlternandoAtendimento(true)
+    const agora = new Date().toISOString()
+    const { error } = await supabase.from('whatsapp_contatos').update(
+      assumir
+        ? { atendimento_modo: 'humano', atendimento_assumido_em: agora }
+        : { atendimento_modo: 'muse', atendimento_devolvido_em: agora },
+    ).eq('id', selectedContato.id)
+    setAlternandoAtendimento(false)
+    if (error) {
+      alert('Ainda não grava: falta aplicar a migration do atendimento manual. Por enquanto, responder manualmente já para o agente por 12h.')
+      return
+    }
+    setContatos(cs => cs.map(c => c.id === selectedContato.id
+      ? { ...c, atendimento_modo: assumir ? 'humano' as const : 'muse' as const,
+          ...(assumir ? { atendimento_assumido_em: agora } : { atendimento_devolvido_em: agora }) }
+      : c))
+  }
 
   /* Janela de 24h da Meta: só dá pra mandar mensagem livre até 24h depois
      da última mensagem RECEBIDA do cliente. Fora disso, só template. */
@@ -2198,6 +2234,19 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                     </div>
                   )}
                 </div>
+                {humanoNoComando && (
+                  <span className="shrink-0 text-[10px] font-semibold px-2 py-1 rounded-full border text-amber-300 border-amber-500/40 bg-amber-500/10">
+                    Você assumiu — Muse parada
+                  </span>
+                )}
+                <button
+                  onClick={alternarAtendimento}
+                  disabled={alternandoAtendimento}
+                  title={selectedContato.atendimento_modo === 'humano' ? 'Devolver a conversa pra Muse atender' : 'Assumir a conversa: a Muse para na hora e você atende manualmente'}
+                  className={`shrink-0 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border transition-colors disabled:opacity-50 ${selectedContato.atendimento_modo === 'humano' ? 'text-[#16151A] bg-[#C79A54] border-[#C79A54] hover:bg-[#d8ac68]' : 'text-zinc-300 border-zinc-700 hover:border-[#C79A54]/60 hover:text-[#E0B36A]'}`}
+                >
+                  {selectedContato.atendimento_modo === 'humano' ? 'Devolver pra Muse' : 'Assumir conversa'}
+                </button>
                 <button
                   onClick={abrirHistoricoPicker}
                   title="Copiar oferta enviada antes"

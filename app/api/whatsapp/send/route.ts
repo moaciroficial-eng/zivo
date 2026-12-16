@@ -65,7 +65,9 @@ export async function POST(request: NextRequest) {
         conteudo:   message,
         status:     'enviada',
         timestamp,
-        ...(contextMessageId ? { raw: { context: { id: contextMessageId } } } : {}),
+        /* Envio manual do dono na tela: origem explícita pro agente
+           vendedor parar na hora e não responder por cima. */
+        raw: { origem: 'humano', ...(contextMessageId ? { context: { id: contextMessageId } } : {}) },
       })
       await admin.from('whatsapp_contatos').update({
         ultima_mensagem:    message,
