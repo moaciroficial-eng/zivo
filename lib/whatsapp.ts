@@ -327,8 +327,26 @@ async function sendViaZapiVideo(number: string, videoUrl: string, caption: strin
    ÁUDIO — nota de voz. A Meta renderiza como nota de voz (bolha com
    onda) quando o arquivo é OGG com codec Opus; a conversão pro formato
    certo acontece no navegador antes do upload (ver WhatsAppClient).
-   Mesmo esquema de URL pública + janela de 24h das outras mídias.
+
+   NÃO enviar por link: em 2026-12-17 o áudio do dono pra Denise falhou
+   com 131053 ("uploaded with mimetype as audio/ogg; codecs=opus,
+   however on processing it is of type application/octet-stream"),
+   mesmo o arquivo sendo OGG/Opus válido -- o storage serve
+   Content-Type "audio/ogg" (sem o parâmetro codecs) e a Meta não
+   reconhece o arquivo ao buscar pelo link. O caminho certo é subir a
+   mídia direto pra Meta declarando o tipo completo e enviar pelo ID
+   com voice:true; se o arquivo estiver ruim, o erro volta na hora do
+   upload, não como "falhou" depois na conversa.
    ══════════════════════════════════════════════════════════════ */
+export const TIPO_AUDIO_META = 'audio/ogg; codecs=opus'
+
+/* Confere a assinatura do contêiner: página OggS com OpusHead logo no
+   começo. Sem isso, não adianta declarar o tipo pra Meta. */
+export function ehOggOpus(bytes: Uint8Array): boolean {
+  if (bytes.length < 32) return false
+  const cabeca = new TextDecoder('latin1').decode(bytes.subarray(0, 64))
+  return cabeca.startsWith('OggS') && cabeca.includes('OpusHead')
+}
 export type AudioOptions = { phone: string; audioUrl: string; creds?: WhatsAppCreds; userId?: string }
 
 export async function sendWhatsAppAudio({ phone, audioUrl, creds, userId }: AudioOptions): Promise<{ messageId?: string }> {
@@ -342,12 +360,35 @@ export async function sendWhatsAppAudio({ phone, audioUrl, creds, userId }: Audi
 async function sendViaMetaAudio(number: string, audioUrl: string, meta?: MetaCreds): Promise<{ messageId?: string }> {
   const { phoneNumberId, accessToken } = resolverMeta(meta)
   if (!phoneNumberId || !accessToken) throw new Error('Meta WhatsApp não configurada.')
+
+  /* Baixa o OGG que o navegador subiu, confere a assinatura e sobe a
+     mídia direto pra Meta com o tipo completo -- enviar por link faz a
+     Meta buscar no storage, que serve "audio/ogg" sem codecs, e ela
+     recusa com 131053 mesmo o arquivo estando válido. */
+  const arquivo = await fetch(audioUrl)
+  if (!arquivo.ok) throw new Error(`Não consegui baixar o áudio gravado (${arquivo.status}).`)
+  const bytes = new Uint8Array(await arquivo.arrayBuffer())
+  if (!ehOggOpus(bytes)) throw new Error('O áudio gravado não saiu em OGG/Opus válido. Grava de novo.')
+
+  const form = new FormData()
+  form.append('messaging_product', 'whatsapp')
+  form.append('type', TIPO_AUDIO_META)
+  form.append('file', new Blob([bytes], { type: TIPO_AUDIO_META }), 'audio.ogg')
+  const up = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/media`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: form,
+  })
+  if (!up.ok) throw new Error(`Meta upload de áudio erro ${up.status}: ${await up.text()}`)
+  const mediaId = (await up.json().catch(() => ({})))?.id
+  if (!mediaId) throw new Error('Meta não devolveu o ID da mídia do áudio.')
+
   const res = await fetch(`https://graph.facebook.com/${META_API_VERSION}/${phoneNumberId}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({
       messaging_product: 'whatsapp', recipient_type: 'individual', to: number,
-      type: 'audio', audio: { link: audioUrl },
+      type: 'audio', audio: { id: mediaId, voice: true },
     }),
   })
   if (!res.ok) throw new Error(`Meta áudio erro ${res.status}: ${await res.text()}`)

@@ -47,8 +47,16 @@ export async function converterParaOggOpus(blob: Blob): Promise<Blob> {
     /* mono + 48kHz + ~32kbps + application=voip -- sempre RECODIFICA (não é
        remux): entra tanto webm/opus (Chrome/Android) quanto mp4/aac (Safari/
        iPhone) e sai um OGG/Opus válido nos dois casos. */
-    await ffmpeg.exec(['-i', nomeEntrada, '-c:a', 'libopus', '-ar', '48000', '-ac', '1', '-b:a', '32k', '-application', 'voip', nomeSaida])
+    const codigo = await ffmpeg.exec(['-i', nomeEntrada, '-c:a', 'libopus', '-ar', '48000', '-ac', '1', '-b:a', '32k', '-application', 'voip', nomeSaida])
+    if (codigo !== 0) throw new Error('Não consegui converter o áudio gravado. Grava de novo.')
     const data = await ffmpeg.readFile(nomeSaida) as Uint8Array
+    /* Só sobe se a saída for OGG/Opus de verdade (assinatura OggS +
+       OpusHead); arquivo inválido declarado como ogg/opus é recusado
+       pela Meta com 131053 depois, já como mensagem falhada. */
+    const cabeca = new TextDecoder('latin1').decode(data.subarray(0, 64))
+    if (!cabeca.startsWith('OggS') || !cabeca.includes('OpusHead')) {
+      throw new Error('A conversão do áudio não gerou um OGG válido. Grava de novo.')
+    }
     const copia = new Uint8Array(data.length)
     copia.set(data)
     return new Blob([copia], { type: 'audio/ogg; codecs=opus' })
