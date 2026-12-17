@@ -27,7 +27,7 @@ import { erroSemColunaReferencias, parseReferencias } from '@/lib/fotos-referenc
 import {
   classificarJanelaCliente, conversaPendente, envioAutorizado,
   estadoVendedor, humanoManualRecente, origemMensagem,
-  rawComEstadoVendedor, type EstadoVendedor,
+  rawComEstadoVendedor, resolverMensagemCitada, type EstadoVendedor,
 } from '@/lib/agente-vendedor'
 import {
   aberturaPixSegura, comprovanteDaMensagem, estadoPixDoPayload, perguntaConferirPix,
@@ -609,7 +609,7 @@ export async function marcarFotoErro(ctx: ContextoAgente, id: string, motivo: st
    por cima da resposta). Quem aprova o texto é o dono, na conversa
    com a Muse — a portinha só executa. */
 
-const COLUNAS_MSG_AUDIO = 'id, contato_id, direcao, tipo, conteudo, timestamp, raw'
+const COLUNAS_MSG_AUDIO = 'id, contato_id, direcao, tipo, conteudo, timestamp, raw, message_id'
 
 export async function listarAudiosPendentes(ctx: ContextoAgente) {
   const desde = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
@@ -810,7 +810,7 @@ export async function listarWhatsappPendentes(ctx: ContextoAgente) {
     const contatoId = String(m.contato_id)
     const [contato, { data: contextoBruto }, rascunhoPix] = await Promise.all([
       contatoAtendimento(ctx, contatoId),
-      ctx.admin.from('whatsapp_mensagens').select('id, direcao, tipo, conteudo, timestamp, raw')
+      ctx.admin.from('whatsapp_mensagens').select('id, direcao, tipo, conteudo, timestamp, raw, message_id')
         .eq('user_id', ctx.userId).eq('contato_id', contatoId)
         .order('timestamp', { ascending: false }).limit(30),
       rascunhoPixAberto(ctx, contatoId),
@@ -857,6 +857,14 @@ export async function listarWhatsappPendentes(ctx: ContextoAgente) {
       }
     }
     /* Humano no comando: botão Assumir ou mensagem manual recente. */
+    /* Citada fora da janela de 30: busca direto pelo wamid. */
+    let citadaUltima = resolverMensagemCitada(m.raw, contextoAsc)
+    if (citadaUltima && !citadaUltima.encontrada) {
+      const { data: externa } = await ctx.admin.from('whatsapp_mensagens')
+        .select('id, direcao, tipo, conteudo, timestamp, raw, message_id')
+        .eq('user_id', ctx.userId).eq('message_id', citadaUltima.message_id_citado).maybeSingle()
+      if (externa) citadaUltima = resolverMensagemCitada(m.raw, [externa])
+    }
     const manualRecente = humanoManualRecente(
       contextoAsc as { direcao?: string; raw?: unknown; timestamp?: string }[],
       Date.now(), contato?.atendimento_devolvido_em,
@@ -886,6 +894,9 @@ export async function listarWhatsappPendentes(ctx: ContextoAgente) {
           : null,
       acao_muse: humanoNoComando ? 'nao_responder_humano_no_comando' : null,
       classificacao,
+      /* Cliente citou uma foto/mensagem ("essa"): qual peça é, pra
+         responder sobre ela sem reperguntar. */
+      mensagem_citada: citadaUltima,
       comprovante_url: comprovante?.url ?? null,
       comprovante_tipo: comprovante?.tipo ?? null,
       comprovante_legenda: comprovante?.legenda ?? null,
@@ -908,6 +919,7 @@ export async function listarWhatsappPendentes(ctx: ContextoAgente) {
             : c.conteudo,
           comprovante_url: comp?.url ?? null,
           comprovante_tipo: comp?.tipo ?? null,
+          mensagem_citada: resolverMensagemCitada(c.raw, contextoAsc),
         }
       }),
     })
