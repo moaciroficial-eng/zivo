@@ -243,3 +243,49 @@ export function conversaPendente(ultima: {
   if (estado === 'resolvido' || estado === 'ignorado') return false
   return true
 }
+
+/* Foto/mensagem citada: cliente respondeu em cima de uma foto ("essa")
+   — a Meta manda raw.context.id = wamid da mensagem citada. A fila
+   precisa expor QUAL peça é, pra resposta sair sobre ela sem
+   reperguntar (correção do Moacir, 2026-12-17: reperguntar entrega
+   que é IA). Foto enviada pelo agente guarda raw.image.estoque_id. */
+export type MensagemCitada = {
+  message_id_citado: string
+  encontrada: boolean
+  id: string | null
+  direcao: string | null
+  tipo: string | null
+  conteudo: string | null
+  imagem_url: string | null
+  estoque_id: string | null
+}
+
+export function citacaoDoRaw(raw: unknown): string | null {
+  const r = (raw ?? {}) as Record<string, unknown>
+  const ctx = (r.context ?? {}) as Record<string, unknown>
+  return typeof ctx.id === 'string' && ctx.id ? ctx.id : null
+}
+
+export function resolverMensagemCitada(
+  raw: unknown,
+  historico: { id?: unknown; message_id?: unknown; direcao?: unknown; tipo?: unknown; conteudo?: unknown; raw?: unknown }[],
+): MensagemCitada | null {
+  const citado = citacaoDoRaw(raw)
+  if (!citado) return null
+  const m = historico.find(h => h.message_id === citado)
+  if (!m) {
+    return { message_id_citado: citado, encontrada: false, id: null, direcao: null, tipo: null, conteudo: null, imagem_url: null, estoque_id: null }
+  }
+  const r = (m.raw ?? {}) as Record<string, unknown>
+  const img = (r.image ?? {}) as Record<string, unknown>
+  return {
+    message_id_citado: citado,
+    encontrada: true,
+    id: typeof m.id === 'string' ? m.id : null,
+    direcao: typeof m.direcao === 'string' ? m.direcao : null,
+    tipo: typeof m.tipo === 'string' ? m.tipo : null,
+    conteudo: typeof m.conteudo === 'string' ? m.conteudo : null,
+    imagem_url: typeof img.imageUrl === 'string' ? img.imageUrl : null,
+    estoque_id: typeof img.estoque_id === 'string' ? img.estoque_id : null,
+  }
+}

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   classificarMensagem, conversaPendente, envioAutorizado,
-  estadoVendedor, rawComEstadoVendedor,
+  estadoVendedor, rawComEstadoVendedor, resolverMensagemCitada,
 } from "../lib/agente-vendedor.ts";
 
 test("saudação pura é básico, sem dono", () => {
@@ -192,4 +192,16 @@ test("comprovante extrai url/tipo/legenda e pergunta traz valor esperado x lido"
   assert.match(pergunta, /Maria/);
   assert.match(pergunta, /130,00/);
   assert.match(pergunta, /caiu na conta/);
+});
+
+test("foto citada: resolve qual peça o cliente citou, sem reperguntar", () => {
+  const historico = [
+    { id: "m1", message_id: "wamid.1", direcao: "enviada", tipo: "imagem", conteudo: "POLO AMARELO CLARO G · Tam. G · R$ 299,90", raw: { image: { imageUrl: "https://x/polo.jpg", estoque_id: "est-1" } } },
+  ];
+  const citada = resolverMensagemCitada({ context: { id: "wamid.1" } }, historico);
+  assert.equal(citada?.encontrada, true);
+  assert.match(citada?.conteudo ?? "", /POLO AMARELO/);
+  assert.equal(citada?.estoque_id, "est-1");
+  assert.equal(resolverMensagemCitada({}, historico), null);
+  assert.equal(resolverMensagemCitada({ context: { id: "wamid.x" } }, historico)?.encontrada, false);
 });
