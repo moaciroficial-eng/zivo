@@ -41,13 +41,23 @@ export async function converterParaOggOpus(blob: Blob): Promise<Blob> {
   const ffmpeg = await carregarFFmpeg()
   const { fetchFile } = await import('@ffmpeg/util')
   const nomeEntrada = `entrada.${extensaoDe(blob.type)}`
+  const nomeWav = 'meio.wav'
   const nomeSaida = 'saida.ogg'
   await ffmpeg.writeFile(nomeEntrada, await fetchFile(blob))
   try {
-    /* mono + 48kHz + ~32kbps + application=voip -- sempre RECODIFICA (não é
-       remux): entra tanto webm/opus (Chrome/Android) quanto mp4/aac (Safari/
+    /* DOIS PASSOS, de propósito (2026-12-17, áudio pra Denise falhou de
+       novo depois do upload direto pra Meta, mesmo erro 131053
+       "application/octet-stream"): o mp4 fragmentado do MediaRecorder do
+       Safari/iPhone carrega offset de início e micro-falhas entre
+       fragmentos; convertido DIRETO pra OGG, a Meta aceita o upload mas
+       derruba a mensagem na entrega. Passar pelo WAV no meio descarta a
+       timeline da origem inteira, e o OGG codificado dele entrega.
+       mono + 48kHz + ~32kbps + application=voip -- sempre RECODIFICA (não
+       é remux): entra webm/opus (Chrome/Android) e mp4/aac (Safari/
        iPhone) e sai um OGG/Opus válido nos dois casos. */
-    const codigo = await ffmpeg.exec(['-i', nomeEntrada, '-c:a', 'libopus', '-ar', '48000', '-ac', '1', '-b:a', '32k', '-application', 'voip', nomeSaida])
+    const codigoWav = await ffmpeg.exec(['-i', nomeEntrada, '-vn', '-ac', '1', '-ar', '48000', '-f', 'wav', nomeWav])
+    if (codigoWav !== 0) throw new Error('Não consegui converter o áudio gravado. Grava de novo.')
+    const codigo = await ffmpeg.exec(['-i', nomeWav, '-c:a', 'libopus', '-ar', '48000', '-ac', '1', '-b:a', '32k', '-application', 'voip', '-f', 'ogg', nomeSaida])
     if (codigo !== 0) throw new Error('Não consegui converter o áudio gravado. Grava de novo.')
     const data = await ffmpeg.readFile(nomeSaida) as Uint8Array
     /* Só sobe se a saída for OGG/Opus de verdade (assinatura OggS +
@@ -62,6 +72,7 @@ export async function converterParaOggOpus(blob: Blob): Promise<Blob> {
     return new Blob([copia], { type: 'audio/ogg; codecs=opus' })
   } finally {
     await ffmpeg.deleteFile(nomeEntrada).catch(() => null)
+    await ffmpeg.deleteFile(nomeWav).catch(() => null)
     await ffmpeg.deleteFile(nomeSaida).catch(() => null)
   }
 }
