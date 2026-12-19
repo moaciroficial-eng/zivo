@@ -164,6 +164,9 @@ export async function enviarTemplateDisparo(admin: any, opts: {
   variaveis: string[]
   bodyText?: string
   creds?: WhatsAppCreds
+  /* Quem mandou: disparo em massa é 'ia'; envio manual do dono na conversa
+     é 'humano' (pausa o agente vendedor, igual mensagem digitada). */
+  origem?: 'ia' | 'humano'
 }): Promise<{ ok: boolean; messageId?: string; erro?: string; contatoId?: string | null }> {
   try {
     const { messageId } = await sendWhatsAppTemplate({
@@ -194,7 +197,7 @@ export async function enviarTemplateDisparo(admin: any, opts: {
         await admin.from('whatsapp_mensagens').insert({
           user_id: opts.userId, contato_id: contatoId, message_id: messageId ?? null,
           direcao: 'enviada', tipo: 'texto', conteudo: renderTemplateTexto(opts.bodyText, opts.variaveis),
-          status: 'enviada', timestamp, raw: { origem: 'ia', via: 'template', disparo: true },
+          status: 'enviada', timestamp, raw: { origem: opts.origem ?? 'ia', via: 'template', disparo: opts.origem !== 'humano' },
         })
         await admin.from('whatsapp_contatos').update({ ultima_mensagem_at: timestamp }).eq('id', contatoId)
       } catch { /* histórico é secundário */ }
