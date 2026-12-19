@@ -315,7 +315,13 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
   const [contatosBuscaEnc, setContatosBuscaEnc] = useState('')
   const [contatosSelecionados, setContatosSelecionados] = useState<Map<string, Contato>>(new Map())
   const [resumoEncaminhar, setResumoEncaminhar] = useState<{ dentro: { id: string; nome: string | null }[]; fora: { id: string; nome: string | null }[] } | null>(null)
-  const [templatesAprovados, setTemplatesAprovados] = useState<{ name: string; bodyText?: string }[]>([])
+  const [templatesAprovados, setTemplatesAprovados] = useState<{ name: string; bodyText?: string; qtdVariaveis?: number; botoes?: string[] }[]>([])
+  // Enviar template aprovado pra ESTA conversa (reabrir janela / testar no próprio número)
+  const [showEnviarTemplate, setShowEnviarTemplate] = useState(false)
+  const [templateIndividual, setTemplateIndividual] = useState('')
+  const [templateExtras, setTemplateExtras] = useState<string[]>([])
+  const [enviandoTemplate, setEnviandoTemplate] = useState(false)
+  const [templateResultado, setTemplateResultado] = useState<string | null>(null)
   const [templateEscolhido, setTemplateEscolhido] = useState('')
   const [encaminhando, setEncaminhando] = useState(false)
   const [resultadoEncaminhar, setResultadoEncaminhar] = useState<string | null>(null)
@@ -1601,6 +1607,46 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
     }
   }
 
+  /* ── Enviar template aprovado pra esta conversa ──
+     Reabre conversa fora da janela de 24h e permite testar template
+     mandando pro próprio contato, sem passar pelo disparo em massa. */
+  async function abrirEnviarTemplate() {
+    setTemplateResultado(null)
+    setShowEnviarTemplate(true)
+    if (templatesAprovados.length === 0) {
+      const rt = await fetch('/api/whatsapp/templates').then(r => r.json()).catch(() => null)
+      if (rt?.ok) setTemplatesAprovados((rt.templates ?? []).filter((t: { status?: string }) => t.status === 'APPROVED'))
+      else setTemplateResultado(rt?.erro || 'Não consegui carregar os templates aprovados.')
+    }
+  }
+
+  function escolherTemplateIndividual(nome: string) {
+    setTemplateIndividual(nome)
+    setTemplateResultado(null)
+    const t = templatesAprovados.find(x => x.name === nome)
+    setTemplateExtras(Array.from({ length: Math.max(0, (t?.qtdVariaveis ?? 1) - 1) }, () => ''))
+  }
+
+  async function confirmarEnviarTemplate() {
+    if (!selectedContato || !templateIndividual || enviandoTemplate) return
+    setEnviandoTemplate(true)
+    setTemplateResultado(null)
+    try {
+      const res = await fetch('/api/whatsapp/send-template', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contatoId: selectedContato.id, templateName: templateIndividual, extras: templateExtras }),
+      })
+      const d = await res.json().catch(() => null)
+      if (!d?.ok) { setTemplateResultado(d?.erro || 'Falha ao enviar o template.'); return }
+      setTemplateResultado('Template enviado ✅')
+      setTimeout(() => setShowEnviarTemplate(false), 1200)
+    } catch {
+      setTemplateResultado('Falha ao enviar o template.')
+    } finally {
+      setEnviandoTemplate(false)
+    }
+  }
+
   /* ── Carrinho da conversa ── */
   const carrinhoTotal = carrinho.reduce((s, it) => s + (it.preco ?? 0), 0)
 
@@ -2616,7 +2662,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
               {selectedContato && !loadingMsgs && !janelaAberta && (
                 <div className="mx-3 mb-1 px-3 py-2 bg-amber-500/10 border border-amber-500/20 rounded-lg text-xs text-amber-300 flex items-center justify-between gap-2">
                   <span>Fora da janela de 24h — mensagem livre não chega. Mande um template pra reabrir a conversa.</span>
-                  <a href="/whatsapp/templates" className="shrink-0 font-semibold text-[#F0CC88] hover:underline">Templates</a>
+                  <button onClick={abrirEnviarTemplate} className="shrink-0 font-semibold text-[#16151A] bg-[#C79A54] hover:bg-[#d8ac68] rounded-lg px-3 py-1.5 transition cursor-pointer">Enviar template</button>
                 </div>
               )}
               {sendError && (
@@ -2755,6 +2801,7 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
                         <button onClick={() => { setShowAnexo(false); imgInputRef.current?.click() }} className="w-full flex items-center gap-3 text-left text-sm text-zinc-200 hover:bg-zinc-800 rounded-lg px-3 py-2 transition">🖼️ Imagem</button>
                         <button onClick={() => { setShowAnexo(false); videoInputRef.current?.click() }} className="w-full flex items-center gap-3 text-left text-sm text-zinc-200 hover:bg-zinc-800 rounded-lg px-3 py-2 transition">🎥 Vídeo <span className="text-[10px] text-zinc-500">16MB</span></button>
                         <button onClick={() => { setShowAnexo(false); docInputRef.current?.click() }} className="w-full flex items-center gap-3 text-left text-sm text-zinc-200 hover:bg-zinc-800 rounded-lg px-3 py-2 transition">📄 Documento</button>
+                        <button onClick={() => { setShowAnexo(false); abrirEnviarTemplate() }} className="w-full flex items-center gap-3 text-left text-sm text-zinc-200 hover:bg-zinc-800 rounded-lg px-3 py-2 transition">📨 Enviar template</button>
                         <div className="h-px bg-zinc-800 my-1" />
                         <Link href="/respostas-prontas" target="_blank" onClick={() => setShowAnexo(false)} className="w-full flex items-center gap-3 text-left text-sm text-zinc-200 hover:bg-zinc-800 rounded-lg px-3 py-2 transition">💬 Gerenciar respostas prontas</Link>
                       </div>
@@ -2826,6 +2873,52 @@ export default function WhatsAppClient({ user, initialContatos, leadsQuentes = {
           )}
         </main>
       </div>
+
+      {/* Enviar template aprovado pra esta conversa */}
+      {showEnviarTemplate && selectedContato && (
+        <div className="fixed inset-0 z-[70] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => !enviandoTemplate && setShowEnviarTemplate(false)}>
+          <div className="w-full sm:max-w-md bg-zinc-900 border border-zinc-700 rounded-t-2xl sm:rounded-2xl p-4 max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-1">
+              <h3 className="text-sm font-semibold text-zinc-100">Enviar template</h3>
+              <button onClick={() => setShowEnviarTemplate(false)} className="text-zinc-500 hover:text-white text-lg leading-none">✕</button>
+            </div>
+            <p className="text-xs text-zinc-500 mb-3">Vai só pra <span className="text-zinc-300 font-medium">{nomeExibicao(selectedContato)}</span> ({selectedContato.phone}). Template aprovado reabre a conversa fora da janela de 24h.</p>
+            {templatesAprovados.length === 0 ? (
+              <p className="text-sm text-zinc-400 py-4 text-center">Carregando templates aprovados…</p>
+            ) : (
+              <div className="space-y-1.5">
+                {templatesAprovados.map(t => (
+                  <button key={t.name} onClick={() => escolherTemplateIndividual(t.name)}
+                    className={`w-full text-left rounded-xl border px-3 py-2.5 transition ${templateIndividual === t.name ? 'border-[#C79A54] bg-[#C79A54]/10' : 'border-zinc-700 bg-zinc-800/60 hover:bg-zinc-800'}`}>
+                    <span className="block text-sm font-medium text-zinc-100">{t.name}</span>
+                    {t.bodyText && <span className="block text-xs text-zinc-400 mt-0.5 whitespace-pre-wrap">{t.bodyText}</span>}
+                    {t.botoes && t.botoes.length > 0 && (
+                      <span className="flex flex-wrap gap-1.5 mt-1.5">
+                        {t.botoes.map(b => <span key={b} className="text-[11px] text-[#E0B36A] bg-zinc-800 border border-zinc-700 rounded-full px-2 py-0.5">{b}</span>)}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+            {templateExtras.length > 0 && (
+              <div className="mt-3 space-y-2">
+                <p className="text-[11px] text-zinc-500">A variável {'{{1}}'} é o nome do contato. Preencha as outras:</p>
+                {templateExtras.map((v, i) => (
+                  <input key={i} value={v} placeholder={`Variável {{${i + 2}}}`}
+                    onChange={e => setTemplateExtras(prev => prev.map((x, j) => j === i ? e.target.value : x))}
+                    className="w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-sm placeholder-zinc-500 outline-none focus:border-[#C79A54] [color-scheme:dark]" />
+                ))}
+              </div>
+            )}
+            {templateResultado && <p className="text-xs mt-3 text-amber-300">{templateResultado}</p>}
+            <button onClick={confirmarEnviarTemplate} disabled={!templateIndividual || enviandoTemplate}
+              className="w-full mt-4 bg-[#C79A54] hover:bg-[#d8ac68] disabled:opacity-40 text-[#16151A] font-semibold rounded-xl px-4 py-2.5 transition cursor-pointer">
+              {enviandoTemplate ? 'Enviando…' : 'Enviar pra este contato'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Seletor de produtos do estoque (com foto) */}
       {showFotoPicker && (
