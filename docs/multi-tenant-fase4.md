@@ -60,8 +60,8 @@ quando tabela/coluna não existe), então a ordem segura é:
 3. Conferir: `select count(*) from loja_config;` e que a loja
    fundadora é a mais antiga (o backfill marca a mais antiga como
    isenta). Conferir duplicidade de `meta_phone_number_id`.
-4. Aplicar `supabase/migrations/20261226000002_fase4_organizations_billing.sql`.
-5. Aplicar `supabase/migrations/20261226000003_fase4_rls_segredos_storage.sql`.
+4. Aplicar `supabase/migrations/20261226000005_fase4_organizations_billing.sql`.
+5. Aplicar `supabase/migrations/20261226000006_fase4_rls_segredos_storage.sql`.
 6. Validações manuais descritas no fim de cada migration + teste
    negativo com 2 lojas (funcionário de uma não vê a outra).
 7. Confirmar no deploy que o plano da Vercel aceita o 5º cron
