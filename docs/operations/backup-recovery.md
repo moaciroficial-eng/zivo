@@ -1,7 +1,8 @@
 # Backup e recuperação — runbook
 
 Estado conferido em **2026-12-26** via Management API do Supabase
-(somente leitura, sem valores de segredo):
+(somente leitura, sem valores de segredo); atualizado na frente
+limpezas/docs (pós-Fase 5):
 
 - Projeto de produção `zivo-projection` (ref `hpaiihfbrvldfxjueeaw`),
   região `sa-east-1`, Postgres 17.6, status `ACTIVE_HEALTHY`.
@@ -12,9 +13,10 @@ Estado conferido em **2026-12-26** via Management API do Supabase
   automáticos). O plano da organização não pôde ser lido pela API com
   o token atual (403, falta `organizations_read`) — confirmar no
   painel, mas a lista vazia já diz o essencial.
-- Tamanho atual: 44 tabelas, **9.606 linhas** no total (maior:
+- Tamanho atual: **54 tabelas, 9.662 linhas** no total (maior:
   `whatsapp_mensagens` 4.571). Banco pequeno: backup lógico é rápido
-  e barato de guardar.
+  e barato de guardar. Baseline atual: `supabase/baseline/schema.sql`
+  (54 tabelas, pós-Fase 5).
 
 ## RPO / RTO honestos (hoje)
 
@@ -60,8 +62,10 @@ como risco até o Pro.
 
 Em Postgres local descartável, sem tocar produção:
 
-1. stub Supabase + `supabase/baseline/schema.sql` + migration de drift
-   → 44 tabelas, 556 colunas, RLS 44/44, 47 policies public, 8 storage;
+1. stub Supabase + baseline do Bloco 0 + migration de drift
+   → 44 tabelas, 556 colunas, RLS 44/44, 47 policies public, 8 storage
+   (baseline nova de 54 tabelas: prova no CI/`terny-teste`, ver
+   `supabase/baseline/README.md`);
 2. `pg_dump --schema=public --schema-only --no-owner` (117 KB);
 3. restore em banco novo (stub + dump sem a linha `CREATE SCHEMA` +
    policies/buckets de storage da baseline) → **mesmas contagens**;
