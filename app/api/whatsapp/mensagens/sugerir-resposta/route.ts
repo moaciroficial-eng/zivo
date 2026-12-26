@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
+import { getTenantContext } from '@/lib/tenant'
 
 const anthropic = new Anthropic({ maxRetries: 1 })
 
@@ -14,14 +15,15 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false, erro: 'Não autorizado' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { contatoId } = await request.json().catch(() => ({})) as { contatoId?: string }
   if (!contatoId) return NextResponse.json({ ok: false, erro: 'contatoId é obrigatório.' }, { status: 400 })
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
   const [{ data: contato }, { data: config }, { data: mensagens }] = await Promise.all([
-    admin.from('whatsapp_contatos').select('nome, phone, cliente_id').eq('id', contatoId).eq('user_id', user.id).maybeSingle(),
-    admin.from('loja_config').select('nome_loja').eq('user_id', user.id).maybeSingle(),
+    admin.from('whatsapp_contatos').select('nome, phone, cliente_id').eq('id', contatoId).eq('user_id', tenantId).maybeSingle(),
+    admin.from('loja_config').select('nome_loja').eq('user_id', tenantId).maybeSingle(),
     admin.from('whatsapp_mensagens').select('direcao, tipo, conteudo, timestamp').eq('contato_id', contatoId)
       .order('timestamp', { ascending: false }).limit(15),
   ])

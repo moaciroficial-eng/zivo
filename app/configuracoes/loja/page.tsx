@@ -3,6 +3,9 @@ import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import LojaConfigClient from './LojaConfigClient'
 import { mascararSegredo } from '@/lib/seguranca'
+import { getTenantContext } from '@/lib/tenant'
+import { adminClient } from '@/lib/supabase/admin'
+import { lerSegredos } from '@/lib/segredos'
 
 export const metadata: Metadata = { title: 'Configurações da Loja — Terny' }
 
@@ -11,7 +14,10 @@ export default async function LojaConfigPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  const colunasBase = 'nome_loja, horario, endereco, info_extra, owner_phone, ativo, proativo_ativo, desconto_aniversario, vende_tenis, vende_feminino, whatsapp_provider, meta_phone_number_id, meta_waba_id, meta_access_token, anotacoes_dono'
+  const ctx = await getTenantContext()
+  const tenantId = ctx?.tenantId ?? user.id
+  const segredos = await lerSegredos(adminClient(), tenantId)
+  const colunasBase = 'nome_loja, horario, endereco, info_extra, owner_phone, ativo, proativo_ativo, desconto_aniversario, vende_tenis, vende_feminino, whatsapp_provider, meta_phone_number_id, meta_waba_id, anotacoes_dono'
   /* Pix da loja: tolerante enquanto a migration não entra (preview
      compartilha o banco de produção) — sem as colunas, a tela abre
      igual e avisa que o Pix só salva depois da migration. */
@@ -19,14 +25,14 @@ export default async function LojaConfigPage() {
   let { data: config, error: erroConfig } = await supabase
     .from('loja_config')
     .select(`${colunasBase}, pix_chave, pix_nome_recebedor, pix_tipo, pix_ativo`)
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .maybeSingle()
   if (erroConfig) pixDisponivel = false
   if (!config) {
     const fallback = await supabase
       .from('loja_config')
       .select(colunasBase)
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .maybeSingle()
     if (fallback.data) { config = fallback.data as unknown as typeof config; pixDisponivel = false }
   }
@@ -37,7 +43,7 @@ export default async function LojaConfigPage() {
   const { data: porteiroCfg, error: porteiroErr } = await supabase
     .from('loja_config')
     .select('porteiro_ativo, porteiro_mensagem')
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .maybeSingle()
 
   /* Token nunca vai inteiro pro navegador: a tela recebe só se existe
@@ -59,8 +65,8 @@ export default async function LojaConfigPage() {
         whatsapp_provider: config.whatsapp_provider ?? null,
         meta_phone_number_id: config.meta_phone_number_id ?? null,
         meta_waba_id: config.meta_waba_id ?? null,
-        meta_token_configurado: !!config.meta_access_token,
-        meta_token_mascara: mascararSegredo(config.meta_access_token),
+        meta_token_configurado: !!segredos.meta_access_token,
+        meta_token_mascara: mascararSegredo(segredos.meta_access_token),
         anotacoes_dono: config.anotacoes_dono ?? null,
         pix_chave: (config as Record<string, unknown>).pix_chave as string | null ?? null,
         pix_nome_recebedor: (config as Record<string, unknown>).pix_nome_recebedor as string | null ?? null,
@@ -73,5 +79,5 @@ export default async function LojaConfigPage() {
       }
     : null
 
-  return <LojaConfigClient user={{ id: user.id, email: user.email ?? '' }} config={configSegura} />
+  return <LojaConfigClient user={{ id: tenantId, email: user.email ?? '' }} config={configSegura} />
 }

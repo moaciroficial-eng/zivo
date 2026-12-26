@@ -19,7 +19,7 @@ function tamanhosComEstoque(t: Produto['tamanhos']): string[] {
 }
 
 export default function ClubeClient({
-  user, nomeLoja, clubeAtivo, cadastroAberto, linkPublico, clubeDominio, logoUrl, comoComprar, mpToken, produtos, fotoMap, membrosLista, vendasClube, clientes,
+  user, nomeLoja, clubeAtivo, cadastroAberto, linkPublico, clubeDominio, logoUrl, comoComprar, mpConfigurado, mpMascara, produtos, fotoMap, membrosLista, vendasClube, clientes,
 }: {
   user: { id: string; email: string }
   nomeLoja: string
@@ -29,7 +29,8 @@ export default function ClubeClient({
   clubeDominio: string | null
   logoUrl: string | null
   comoComprar: string
-  mpToken: string
+  mpConfigurado: boolean
+  mpMascara: string | null
   produtos: Produto[]
   fotoMap: Record<string, string>
   membrosLista: Membro[]
@@ -48,7 +49,8 @@ export default function ClubeClient({
   const [logo, setLogo] = useState<string | null>(logoUrl)
   const [uploadingLogo, setUploadingLogo] = useState(false)
   const [comoTxt, setComoTxt] = useState(comoComprar)
-  const [mp, setMp] = useState(mpToken)
+  const [mp, setMp] = useState('')  // token salvo nunca vem pro navegador (S-08); campo vazio = manter
+  const [mpLigado, setMpLigado] = useState(mpConfigurado)
   const [dominio, setDominio] = useState(clubeDominio ?? '')
   const [vendas, setVendas] = useState<VendaClube[]>(vendasClube)
   const [membros, setMembros] = useState<Membro[]>(membrosLista)
@@ -154,8 +156,22 @@ export default function ClubeClient({
   }
 
   async function salvarMp() {
-    await supabase.from('loja_config').upsert({ user_id: user.id, mp_access_token: mp.trim() || null }, { onConflict: 'user_id' })
-    showToast(mp.trim() ? 'Pagamento ligado!' : 'Token removido.')
+    if (!mp.trim()) { showToast(mpLigado ? 'Token mantido.' : 'Cole o token pra ligar o pagamento.'); return }
+    const r = await fetch('/api/configuracoes/segredos', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ campo: 'mp_access_token', valor: mp.trim() }),
+    }).then(x => x.json()).catch(() => ({ ok: false }))
+    if (r.ok) { setMpLigado(true); setMp(''); showToast('Pagamento ligado!') }
+    else showToast('Não consegui salvar o token.', false)
+  }
+
+  async function removerMp() {
+    const r = await fetch('/api/configuracoes/segredos', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ campo: 'mp_access_token', valor: '' }),
+    }).then(x => x.json()).catch(() => ({ ok: false }))
+    if (r.ok) { setMpLigado(false); setMp(''); showToast('Token removido.') }
+    else showToast('Não consegui remover o token.', false)
   }
 
   async function salvarDominio() {
@@ -264,12 +280,13 @@ export default function ClubeClient({
               <div className="border-t border-zinc-800/60 pt-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <p className="text-sm font-medium">Pagamento no site (Mercado Pago)</p>
-                  <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${mp.trim() ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' : 'text-zinc-500 border-zinc-700 bg-zinc-800/40'}`}>{mp.trim() ? 'Ligado' : 'Desligado'}</span>
+                  <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${mpLigado ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' : 'text-zinc-500 border-zinc-700 bg-zinc-800/40'}`}>{mpLigado ? 'Ligado' : 'Desligado'}</span>
                 </div>
                 <p className="text-xs text-zinc-500">Access Token do Mercado Pago (produção). Com ele o cliente paga no site; sem token, o botão vira &quot;Quero essa&quot; no WhatsApp.</p>
                 <div className="flex gap-2">
-                  <input type="password" value={mp} onChange={e => setMp(e.target.value)} placeholder="APP_USR-..." className="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm outline-none focus:border-[#C79A54]" />
+                  <input type="password" value={mp} onChange={e => setMp(e.target.value)} placeholder={mpLigado ? `Token salvo (${mpMascara ?? '••••'}) — vazio mantém` : 'APP_USR-...'} className="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm outline-none focus:border-[#C79A54]" />
                   <button onClick={salvarMp} className="text-sm font-semibold border border-zinc-700 hover:border-emerald-500/50 rounded-lg px-4 py-2 transition cursor-pointer shrink-0">Salvar</button>
+                  {mpLigado && <button onClick={removerMp} className="text-sm font-semibold border border-zinc-700 hover:border-red-500/50 rounded-lg px-4 py-2 transition cursor-pointer shrink-0">Remover</button>}
                 </div>
               </div>
               <div className="border-t border-zinc-800/60 pt-4 space-y-2">

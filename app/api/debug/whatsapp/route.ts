@@ -29,9 +29,7 @@ export async function GET(request: NextRequest) {
     WHATSAPP_USER_ID: !!uid,
     SUPABASE_URL: !!url,
     SERVICE_ROLE_KEY: !!key,
-    WHATSAPP_PROVIDER: process.env.WHATSAPP_PROVIDER ?? '(não definido → zapi)',
     META_ACCESS_TOKEN_env: !!process.env.META_ACCESS_TOKEN,
-    ZAPI_TOKEN_env: !!process.env.ZAPI_TOKEN,
   }
 
   if (!url || !key || !uid) {
@@ -159,7 +157,6 @@ export async function GET(request: NextRequest) {
       provider: loja.creds.provider,
       temMetaPhoneNumberId: !!loja.creds.meta?.phoneNumberId,
       temMetaAccessToken: !!loja.creds.meta?.accessToken,
-      temZapiToken: !!loja.creds.token,
       ownerPhoneUltimos4: loja.ownerPhone ? loja.ownerPhone.slice(-4) : null,
     },
     atendimento: {

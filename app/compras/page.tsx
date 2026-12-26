@@ -2,6 +2,7 @@ import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import ComprasClient from './ComprasClient'
+import { getTenantContext } from '@/lib/tenant'
 
 export default async function ComprasPage() {
   const cookieStore = await cookies()
@@ -13,11 +14,12 @@ export default async function ComprasPage() {
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const [{ data: rows }, { data: clientes }, { data: camisas }] = await Promise.all([
-    supabase.from('estoque').select('marca').eq('user_id', user.id).not('marca', 'is', null),
-    supabase.from('clientes').select('genero, data_nascimento, tamanho_camiseta, tamanho_calca, tamanho_tenis').eq('user_id', user.id),
-    supabase.from('estoque').select('manga').eq('user_id', user.id).eq('categoria', 'camisa'),
+    supabase.from('estoque').select('marca').eq('user_id', tenantId).not('marca', 'is', null),
+    supabase.from('clientes').select('genero, data_nascimento, tamanho_camiseta, tamanho_calca, tamanho_tenis').eq('user_id', tenantId),
+    supabase.from('estoque').select('manga').eq('user_id', tenantId).eq('categoria', 'camisa'),
   ])
 
   /* Unifica marcas escritas de formas diferentes (espaço/maiúscula): agrupa

@@ -178,9 +178,20 @@ export default function FiscalConfigClient({ user, cfg, temSenha }: { user: { id
       fiscal_cert_path: certPath || null,
       fiscal_cert_validade: validade || null,
     }
-    if (!preservarSegredoSalvo(csc)) payload.fiscal_csc = csc.trim()  // máscara/vazio = mantém o CSC salvo
-    if (senha) payload.fiscal_cert_senha = senha  // só sobrescreve se digitou uma nova
     const { error } = await supabase.from('loja_config').upsert(payload, { onConflict: 'user_id' })
+    /* CSC e senha do certificado vão pra loja_segredos via servidor
+       (S-08) — máscara/vazio preserva o salvo. */
+    if (!error) {
+      const segredosNovos: { campo: string; valor: string }[] = []
+      if (!preservarSegredoSalvo(csc)) segredosNovos.push({ campo: 'fiscal_csc', valor: csc.trim() })
+      if (senha) segredosNovos.push({ campo: 'fiscal_cert_senha', valor: senha })
+      for (const s of segredosNovos) {
+        const r = await fetch('/api/configuracoes/segredos', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(s),
+        }).then(x => x.json()).catch(() => ({ ok: false }))
+        if (!r.ok) { setSaving(false); showToast('Dados salvos, mas o segredo fiscal não gravou. Tente de novo.', false); return }
+      }
+    }
     setSaving(false)
     if (error) showToast('Erro ao salvar: ' + error.message, false)
     else { showToast('Configuração fiscal salva!'); setSenha('') }

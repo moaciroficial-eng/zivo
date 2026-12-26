@@ -52,11 +52,11 @@ export default function MobileTabBar({ onMore }: { onMore: () => void }) {
       if (!data.user) return
       const somar = (rows: { nao_lidas: number | null }[] | null) =>
         (rows ?? []).reduce((s, r) => s + (r.nao_lidas ?? 0), 0)
-      const { data: rows } = await supabase.from('whatsapp_contatos').select('nao_lidas').eq('user_id', data.user.id)
+      const { data: rows } = await supabase.from('whatsapp_contatos').select('nao_lidas')
       setNaoLidas(somar(rows))
       canal = supabase.channel('tabbar-wa')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'whatsapp_contatos' }, async () => {
-          const { data: fresh } = await supabase.from('whatsapp_contatos').select('nao_lidas').eq('user_id', data.user!.id)
+          const { data: fresh } = await supabase.from('whatsapp_contatos').select('nao_lidas')
           setNaoLidas(somar(fresh))
         })
         .subscribe()

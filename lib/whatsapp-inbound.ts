@@ -7,12 +7,11 @@ import { logErro } from '@/lib/log-erro'
 import { enviarPushParaUsuario } from '@/lib/push'
 
 /* ══════════════════════════════════════════════════════════════
-   PIPELINE DE MENSAGEM RECEBIDA — compartilhado entre provedores
+   PIPELINE DE MENSAGEM RECEBIDA (Meta Cloud API oficial)
 
-   Recebe o payload já NORMALIZADO no formato "raiz da Z-API"
+   Recebe o payload já NORMALIZADO pela rota da Meta
    (phone, fromMe, isGroup, type=ReceivedCallback/…, messageId,
-   senderName, momment, e o conteúdo em text/image/audio/…). A rota
-   da Meta traduz o formato dela pra este shape antes de chamar aqui,
+   senderName, momment, e o conteúdo em text/image/audio/…),
    então toda a lógica de matching/dono/tarefa/atendimento é única.
    ══════════════════════════════════════════════════════════════ */
 
@@ -218,27 +217,6 @@ export async function processarEventoInbound(supabase: any, userId: string, payl
   if (contatoErr || !contato) {
     console.error('Erro upsert contato:', contatoErr)
     return
-  }
-
-  /* Busca foto de perfil se o contato for novo (sem foto) — só Z-API */
-  const zapiInstance = process.env.ZAPI_INSTANCE_ID
-  const zapiToken    = process.env.ZAPI_TOKEN
-  const contatoAtual = contato as { id: string; nao_lidas: number; foto_url?: string | null }
-  if (!contatoAtual.foto_url && !fromMe && (creds?.provider ?? 'zapi') !== 'meta' && zapiInstance && zapiToken) {
-    try {
-      const number = phone.startsWith('55') ? phone : `55${phone}`
-      const fotoRes = await fetch(
-        `https://api.z-api.io/instances/${zapiInstance}/token/${zapiToken}/profile-picture?phone=${number}`,
-        { cache: 'no-store', headers: { 'Client-Token': (process.env.ZAPI_CLIENT_TOKEN ?? zapiToken).replace(/^﻿/, '').trim() } }
-      )
-      if (fotoRes.ok) {
-        const fotoData = await fotoRes.json()
-        const fotoUrl = fotoData?.link ?? fotoData?.photo ?? fotoData?.url ?? null
-        if (fotoUrl) {
-          await supabase.from('whatsapp_contatos').update({ foto_url: fotoUrl }).eq('id', contato.id)
-        }
-      }
-    } catch { /* silencioso */ }
   }
 
   /* Incrementa não lidas */

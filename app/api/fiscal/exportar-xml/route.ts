@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
 import { logErro } from '@/lib/log-erro'
 import JSZip from 'jszip'
+import { getTenantContext } from '@/lib/tenant'
 
 export const maxDuration = 60
 
@@ -11,6 +12,7 @@ export async function GET(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const mes = (request.nextUrl.searchParams.get('mes') ?? '').match(/^\d{4}-\d{2}$/)
     ? request.nextUrl.searchParams.get('mes')!
@@ -25,7 +27,7 @@ export async function GET(request: NextRequest) {
     const { data: notas } = await supabase
       .from('notas_fiscais')
       .select('numero, chave, url_xml, status, criado_em')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .in('status', ['autorizado', 'cancelado'])
       .not('url_xml', 'is', null)
       .gte('criado_em', inicio)
@@ -70,7 +72,7 @@ export async function GET(request: NextRequest) {
       },
     })
   } catch (err) {
-    await logErro('fiscal/exportar-xml', err, { mes }, user.id)
+    await logErro('fiscal/exportar-xml', err, { mes }, tenantId)
     return NextResponse.json({ ok: false, erro: err instanceof Error ? err.message : 'falha' }, { status: 500 })
   }
 }

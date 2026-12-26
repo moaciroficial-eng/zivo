@@ -5,6 +5,7 @@ import { enviarOferta } from '@/lib/agentes/envio'
 import { getLoja } from '@/lib/loja'
 import { normalizarTelefoneBR } from '@/lib/whatsapp'
 import { rateLimit } from '@/lib/rate-limit'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Convida todos os clientes pro Clube: manda o link no WhatsApp (window-aware).
    Quem está na janela de 24h recebe o texto com o LINK; quem está frio recebe
@@ -20,18 +21,19 @@ export async function POST() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   /* Convite dispara pra TODOS os clientes: trava contra reenvio acidental
      em sequência (3 disparos por 10 min por loja). */
-  if (!rateLimit(`clube-convidar:${user.id}`, 3, 10 * 60_000)) {
+  if (!rateLimit(`clube-convidar:${tenantId}`, 3, 10 * 60_000)) {
     return NextResponse.json({ ok: false, erro: 'Você acabou de convidar. Aguarde alguns minutos antes de disparar de novo.' }, { status: 429 })
   }
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  const loja = await getLoja(admin, user.id).catch(() => null)
+  const loja = await getLoja(admin, tenantId).catch(() => null)
   const nomeLoja = loja?.nomeLoja || 'a loja'
 
-  const { data: cfg } = await admin.from('loja_config').select('clube_slug, clube_ativo').eq('user_id', user.id).maybeSingle()
+  const { data: cfg } = await admin.from('loja_config').select('clube_slug, clube_ativo').eq('user_id', tenantId).maybeSingle()
   if (!cfg?.clube_slug) return NextResponse.json({ ok: false, erro: 'Clube sem link configurado.' })
   if (!cfg?.clube_ativo) return NextResponse.json({ ok: false, erro: 'Ative o clube antes de convidar.' })
 
@@ -39,7 +41,7 @@ export async function POST() {
   const link = `${origin}/clube/${cfg.clube_slug}`
 
   const { data: clientes } = await admin.from('clientes')
-    .select('id, nome, telefone').eq('user_id', user.id)
+    .select('id, nome, telefone').eq('user_id', tenantId)
 
   let enviados = 0
   for (const c of (clientes ?? [])) {
@@ -50,17 +52,17 @@ export async function POST() {
     // resolve/cria contato
     const last8 = phone.replace(/\D/g, '').slice(-8)
     let contatoId: string | null = null
-    const { data: ct } = await admin.from('whatsapp_contatos').select('id').eq('user_id', user.id).ilike('phone', `%${last8}`).maybeSingle()
+    const { data: ct } = await admin.from('whatsapp_contatos').select('id').eq('user_id', tenantId).ilike('phone', `%${last8}`).maybeSingle()
     if (ct?.id) contatoId = ct.id
     else {
-      const { data: novo } = await admin.from('whatsapp_contatos').insert({ user_id: user.id, phone, nome: c.nome, cliente_id: c.id }).select('id').single()
+      const { data: novo } = await admin.from('whatsapp_contatos').insert({ user_id: tenantId, phone, nome: c.nome, cliente_id: c.id }).select('id').single()
       contatoId = novo?.id ?? null
     }
 
     const texto = `${saudacaoBR()} ${primeiroNome}! Você foi convidado(a) pro *Clube ${nomeLoja}* 👑 — ofertas secretas só pra VIP. Cadastre-se com seu email aqui e garanta acesso 👇\n${link}\n\n(depois o cadastro fecha e não dá mais pra entrar 👀)`
 
     const r = await enviarOferta(admin, {
-      userId: user.id, contatoId, phone, texto,
+      userId: tenantId, contatoId, phone, texto,
       templateName: 'novidade_loja', templateVars: [primeiroNome, nomeLoja, 'abri um clube de ofertas secretas pra você'],
       creds: loja?.creds,
     })

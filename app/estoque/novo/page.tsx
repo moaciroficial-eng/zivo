@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import EstoqueFormPage from '../_components/EstoqueFormPage'
 import ClearScanCookie from '../_components/ClearScanCookie'
 import type { ScanData } from '../actions'
+import { getTenantContext } from '@/lib/tenant'
 
 export default async function NovoEstoquePage({
   searchParams,
@@ -13,6 +14,7 @@ export default async function NovoEstoquePage({
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const cookieStore = await cookies()
   const raw = cookieStore.get('scan_result')?.value
@@ -21,14 +23,14 @@ export default async function NovoEstoquePage({
   /* Duplicar produto: busca o original pra pré-preencher (salva como novo) */
   const sp = await searchParams
   const { data: dup } = sp.duplicar
-    ? await supabase.from('estoque').select('*').eq('id', sp.duplicar).eq('user_id', user.id).maybeSingle()
+    ? await supabase.from('estoque').select('*').eq('id', sp.duplicar).eq('user_id', tenantId).maybeSingle()
     : { data: null }
 
   return (
     <>
     {raw && <ClearScanCookie />}
     <EstoqueFormPage
-      user={{ id: user.id, email: user.email ?? '' }}
+      user={{ id: tenantId, email: user.email ?? '' }}
       duplicarDe={dup ?? undefined}
       scanParams={scanData ? {
         nome:           scanData.nome           ?? undefined,

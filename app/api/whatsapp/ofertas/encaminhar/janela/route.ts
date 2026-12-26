@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 const JANELA_24H_MS = 24 * 60 * 60 * 1000
 
@@ -11,6 +12,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { contatoIds } = await request.json().catch(() => ({})) as { contatoIds?: string[] }
   if (!Array.isArray(contatoIds) || contatoIds.length === 0) {
@@ -18,7 +20,7 @@ export async function POST(request: NextRequest) {
   }
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  const { data: doUsuario } = await admin.from('whatsapp_contatos').select('id').eq('user_id', user.id).in('id', contatoIds)
+  const { data: doUsuario } = await admin.from('whatsapp_contatos').select('id').eq('user_id', tenantId).in('id', contatoIds)
   const idsValidos = (doUsuario ?? []).map((c: { id: string }) => c.id)
   if (idsValidos.length === 0) return NextResponse.json({ ok: true, abertos: [] })
 

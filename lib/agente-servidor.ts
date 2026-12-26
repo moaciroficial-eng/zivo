@@ -35,6 +35,7 @@ import {
 } from '@/lib/agente-pix'
 import { contemLink, legendaFotoProduto, validarPedidoFotos } from '@/lib/agente-foto'
 import { createHash } from 'node:crypto'
+import { lerSegredos } from '@/lib/segredos'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = any
@@ -388,10 +389,11 @@ async function emitirNota(ctx: ContextoAgente, vendaId: string): Promise<string>
     ctx.admin.from('vendas').select('id, cliente_nome, forma_pagamento, produtos, valor, cpf_nota')
       .eq('id', vendaId).eq('user_id', ctx.userId).maybeSingle(),
     ctx.admin.from('loja_config')
-      .select('fiscal_ativo, fiscal_ambiente, fiscal_cnpj, fiscal_razao_social, fiscal_ie, fiscal_regime, fiscal_csc, fiscal_csc_id, fiscal_cep, fiscal_logradouro, fiscal_numero, fiscal_bairro, fiscal_municipio, fiscal_uf, fiscal_cod_municipio')
+      .select('fiscal_ativo, fiscal_ambiente, fiscal_cnpj, fiscal_razao_social, fiscal_ie, fiscal_regime, fiscal_csc_id, fiscal_cep, fiscal_logradouro, fiscal_numero, fiscal_bairro, fiscal_municipio, fiscal_uf, fiscal_cod_municipio')
       .eq('user_id', ctx.userId).maybeSingle(),
   ])
   if (!venda) return 'falhou: venda não encontrada'
+  if (cfg) (cfg as Record<string, unknown>).fiscal_csc = (await lerSegredos(ctx.admin, ctx.userId)).fiscal_csc
   if (!cfg?.fiscal_ativo) return 'falhou: emissão fiscal desligada nas configurações'
   const prods = Array.isArray(venda.produtos) ? venda.produtos as { estoque_id?: string }[] : []
   const ids = [...new Set(prods.map(p => p.estoque_id).filter(Boolean))] as string[]
@@ -403,7 +405,7 @@ async function emitirNota(ctx: ContextoAgente, vendaId: string): Promise<string>
   }
   const amb = ambienteDaLoja(cfg.fiscal_ambiente)
   const ref = `venda-${vendaId}`
-  const payload = montarNfcePayload({ ...venda, cliente_cpf: venda.cpf_nota ?? null }, cfg as FiscalCfg, estoqueById)
+  const payload = montarNfcePayload({ ...venda, cliente_cpf: venda.cpf_nota ?? null }, cfg as unknown as FiscalCfg, estoqueById)
   let r = await emitirNfce(ref, payload, amb)
   let d = r.data as { status?: string; numero?: string; chave_nfe?: string; caminho_danfe?: string; caminho_xml_nota_fiscal?: string; mensagem_sefaz?: string; erros?: unknown }
   if (r.ok && (!d?.status || d.status === 'processando_autorizacao')) {

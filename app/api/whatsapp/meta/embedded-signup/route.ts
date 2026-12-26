@@ -2,6 +2,8 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
 import { trocarCodePorToken, registrarNumero, assinarWebhook, clonarTemplates } from '@/lib/whatsapp-provision'
+import { getTenantContext } from '@/lib/tenant'
+import { salvarSegredos } from '@/lib/segredos'
 
 /* Finaliza o Embedded Signup: recebe o `code` + WABA/phone que o popup
    da Meta devolveu, e deixa a loja pronta pra usar o WhatsApp:
@@ -15,6 +17,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false, erro: 'Não autorizado' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { code, wabaId, phoneNumberId } = await request.json() as {
     code?: string; wabaId?: string; phoneNumberId?: string
@@ -55,13 +58,15 @@ export async function POST(request: NextRequest) {
   // Salvar credenciais na loja
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
   const { error } = await admin.from('loja_config').upsert({
-    user_id: user.id,
+    user_id: tenantId,
     whatsapp_provider: 'meta',
     meta_phone_number_id: phoneNumberId,
     meta_waba_id: wabaId,
-    meta_access_token: token,
   }, { onConflict: 'user_id' })
   if (error) return NextResponse.json({ ok: false, erro: 'Conectou na Meta mas falhou ao salvar: ' + error.message, steps, templates }, { status: 500 })
+  /* Token vai pra loja_segredos (S-08), nunca pra loja_config. */
+  const salvo = await salvarSegredos(admin, tenantId, { meta_access_token: token })
+  if (!salvo.ok) return NextResponse.json({ ok: false, erro: 'Conectou na Meta mas falhou ao guardar o token.', steps, templates }, { status: 500 })
 
   return NextResponse.json({ ok: true, steps, templates })
 }

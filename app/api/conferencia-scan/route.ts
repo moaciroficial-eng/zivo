@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createServerClient } from '@supabase/ssr'
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 const anthropic = new Anthropic()
 
@@ -14,6 +15,7 @@ export async function POST(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { grupoId, image, mediaType } = await request.json() as {
     grupoId: string
@@ -30,7 +32,7 @@ export async function POST(request: NextRequest) {
     .from('estoque')
     .select('id, nome, codigo_produto, marca, preco_venda, ncm')
     .eq('nfe_grupo_id', grupoId)
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
 
   if (error || !produtos?.length) {
     return NextResponse.json({ error: 'Grupo de NF-e não encontrado' }, { status: 404 })

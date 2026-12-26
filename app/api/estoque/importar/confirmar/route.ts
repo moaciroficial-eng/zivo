@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Grava os produtos revisados no estoque (status 'disponivel'). */
 
@@ -13,6 +14,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { produtos } = await request.json() as { produtos: ProdutoIn[] }
   if (!Array.isArray(produtos) || !produtos.length) return NextResponse.json({ ok: false, erro: 'Nada pra importar.' }, { status: 400 })
@@ -47,7 +49,7 @@ export async function POST(request: NextRequest) {
       .map(t => ({ tamanho: String(t.tamanho ?? 'UN').trim().toUpperCase() || 'UN', qtd: Math.max(1, Math.round(Number(t.qtd) || 1)) }))
       .filter(t => t.tamanho)
     rows.push({
-      user_id: user.id,
+      user_id: tenantId,
       nome: p.nome.trim(),
       marca: limpo(p.marca),
       cor: limpo(p.cor),

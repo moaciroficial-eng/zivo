@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import WhatsAppClient from './WhatsAppClient'
+import { getTenantContext } from '@/lib/tenant'
 
 export const metadata: Metadata = { title: 'WhatsApp — Terny' }
 
@@ -9,11 +10,13 @@ export default async function WhatsAppPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  const ctx = await getTenantContext()
+  const tenantId = ctx?.tenantId ?? user.id
 
   const { data: contatos } = await supabase
     .from('whatsapp_contatos')
     .select('*')
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .order('ultima_mensagem_at', { ascending: false, nullsFirst: false })
 
   /* "Lead quente": tocou num botão de interesse (ex.: "Quero ver") de um
@@ -25,7 +28,7 @@ export default async function WhatsAppPage() {
   const { data: botoesRecentes } = await supabase
     .from('whatsapp_mensagens')
     .select('contato_id, raw')
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .eq('direcao', 'recebida')
     .gte('timestamp', seteDiasAtras)
     .not('raw->button', 'is', null)
@@ -39,7 +42,7 @@ export default async function WhatsAppPage() {
 
   return (
     <WhatsAppClient
-      user={{ id: user.id, email: user.email ?? '' }}
+      user={{ id: tenantId, email: user.email ?? '' }}
       initialContatos={contatos ?? []}
       leadsQuentes={leadsQuentes}
     />

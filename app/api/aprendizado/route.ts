@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { getTenantContext } from '@/lib/tenant'
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
@@ -28,6 +29,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { mensagem, historico = [] } = await request.json()
   if (!mensagem) return NextResponse.json({ ok: false })
@@ -57,6 +59,7 @@ export async function PUT(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { historico = [] } = await request.json()
   if (!historico.length) return NextResponse.json({ ok: false, error: 'Sem histórico' })
@@ -109,7 +112,7 @@ Extraia APENAS insights realmente úteis e acionáveis. Qualidade > quantidade. 
 
   await admin.from('conhecimento').insert(
     insights.map(i => ({
-      user_id:   user.id,
+      user_id:   tenantId,
       categoria: i.categoria,
       titulo:    i.titulo,
       conteudo:  i.conteudo,

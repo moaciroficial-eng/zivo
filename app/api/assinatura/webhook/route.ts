@@ -1,6 +1,7 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { logErro } from '@/lib/log-erro'
+import { registrarEventoAssinatura } from '@/lib/assinatura'
 
 /* Webhook do Mercado Pago (assinatura recorrente). O MP avisa quando o
    pagamento é autorizado/pausado/cancelado; a gente atualiza o status da
@@ -31,12 +32,19 @@ export async function POST(request: NextRequest) {
     if (!status) return NextResponse.json({ ok: true })
 
     const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
+    /* external_reference é o tenantId (dono da loja). Só grava status;
+       quem decide bloqueio/carência é avaliarAcesso + cron de dunning. */
     await admin.from('assinaturas').update({
       status,
       gateway_sub_id: String(id),
       proximo_vencimento: d.next_payment_date ?? null,
       atualizado_em: new Date().toISOString(),
     }).eq('user_id', userId)
+    await registrarEventoAssinatura(admin, userId, `webhook_mp_${status}`, { gatewaySubId: String(id) })
+    if (status === 'ativa') {
+      /* Pagou: automações voltam (dunning pode ter suspendido). */
+      await admin.from('loja_config').update({ processamento_ativo: true }).eq('user_id', userId)
+    }
   } catch (err) {
     await logErro('assinatura/webhook', err)
   }

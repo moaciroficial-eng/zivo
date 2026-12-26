@@ -5,6 +5,8 @@ import Anthropic from '@anthropic-ai/sdk'
 import { casarClientesPorTamanho, resolverPublico } from '@/lib/inteligencia/campanhas'
 import { proximasDatas } from '@/lib/datas-comemorativas'
 import { resumoAprendizado } from '@/lib/inteligencia/aprendizado'
+import { getTenantContext } from '@/lib/tenant'
+import { bloqueioIA } from '@/lib/acesso-loja'
 
 /* ══════════════════════════════════════════════════════════════
    CONSULTORA DE CAMPANHAS — especialista em ofertas que ENTREVISTA
@@ -80,6 +82,9 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const ctx = await getTenantContext()
+  const tenantId = ctx?.tenantId ?? user.id
+  if (ctx) { const bloqueio = await bloqueioIA(ctx); if (bloqueio) return bloqueio }
 
   const { mensagem, historico = [], foto = null, genero_produto = null, tem_foto = false } = await request.json()
   if (!mensagem && !foto) return NextResponse.json({ ok: false }, { status: 400 })
@@ -91,7 +96,7 @@ export async function POST(request: NextRequest) {
   const generoProduto: string | null = gProd === 'M' || gProd === 'F' ? gProd : null
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  const { data: config } = await admin.from('loja_config').select('nome_loja, anotacoes_dono').eq('user_id', user.id).maybeSingle()
+  const { data: config } = await admin.from('loja_config').select('nome_loja, anotacoes_dono').eq('user_id', tenantId).maybeSingle()
   const nomeLoja = config?.nome_loja || 'a loja'
   const anotacoesDono = (config?.anotacoes_dono ?? '').trim()
 
@@ -105,7 +110,7 @@ export async function POST(request: NextRequest) {
 
   /* O que já funcionou nesta loja (loop de resultado) — a consultora usa
      pra decidir tom/foto/desconto com base em conversão real, não achismo. */
-  const aprendizado = await resumoAprendizado(admin, user.id).catch(() => ({ resumo: '', temDados: false }))
+  const aprendizado = await resumoAprendizado(admin, tenantId).catch(() => ({ resumo: '', temDados: false }))
 
   const systemPrompt = `Você é a Consultora de Campanhas do Terny — especialista SÊNIOR em marketing e vendas de moda, trabalhando pra ${nomeLoja}. O dono conversa com você pra montar uma campanha/oferta que VENDE.
 
@@ -265,7 +270,7 @@ LEMBRETES (cadência de WhatsApp): monte 2 a 3 lembretes que o Terny vai dispara
     const toolResults: any[] = []
     for (const block of res.content) {
       if (block.type === 'tool_use') {
-        const r = await execTool(admin, user.id, block.name, block.input, generoProduto)
+        const r = await execTool(admin, tenantId, block.name, block.input, generoProduto)
         toolResults.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(r) })
       }
     }
@@ -318,14 +323,14 @@ LEMBRETES (cadência de WhatsApp): monte 2 a 3 lembretes que o Terny vai dispara
   let publico: { id: string; nome: string; telefone: string | null; motivo: string }[] = []
   if (parsed.proposta?.tamanhos?.length) {
     const generoFiltro = generoProduto ?? parsed.proposta.genero ?? null
-    const casados = await casarClientesPorTamanho(admin, user.id, parsed.proposta.tamanhos, parsed.proposta.marca ?? null, generoFiltro)
+    const casados = await casarClientesPorTamanho(admin, tenantId, parsed.proposta.tamanhos, parsed.proposta.marca ?? null, generoFiltro)
     publico = casados.map(c => ({ id: c.id, nome: c.nome, telefone: c.telefone, motivo: c.motivo }))
   } else if (parsed.plano) {
     const criterioRaw = String(parsed.plano.publico_criterio ?? 'todos').toLowerCase()
     const criterio = ['todos', 'ativos', 'homens', 'mulheres'].includes(criterioRaw) ? criterioRaw : 'todos'
     const motivo = parsed.plano.publico_descricao || 'público da campanha'
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const lista = await resolverPublico(admin, user.id, '', criterio as any)
+    const lista = await resolverPublico(admin, tenantId, '', criterio as any)
     publico = lista.map(c => ({ id: c.id, nome: c.nome, telefone: c.telefone, motivo }))
   }
 

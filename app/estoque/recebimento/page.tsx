@@ -1,16 +1,18 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import RecebimentoClient from './RecebimentoClient'
+import { getTenantContext } from '@/lib/tenant'
 
 export default async function RecebimentoPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { data: produtos } = await supabase
     .from('estoque')
     .select('id, nome, marca, nfe_grupo_id, created_at')
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .eq('status', 'aguardando_recebimento')
     .not('nfe_grupo_id', 'is', null)
     .order('created_at', { ascending: false })
@@ -20,7 +22,7 @@ export default async function RecebimentoPage() {
   const { data: recebidos } = await supabase
     .from('estoque')
     .select('id, nome, marca, nfe_grupo_id, created_at')
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .neq('status', 'aguardando_recebimento')
     .not('nfe_grupo_id', 'is', null)
     .gte('created_at', desde)
@@ -29,7 +31,7 @@ export default async function RecebimentoPage() {
 
   return (
     <RecebimentoClient
-      user={{ id: user.id, email: user.email ?? '' }}
+      user={{ id: tenantId, email: user.email ?? '' }}
       produtosPendentes={produtos ?? []}
       recebidosRecentes={recebidos ?? []}
     />

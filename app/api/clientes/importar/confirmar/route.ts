@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
 import { normalizarTelefoneBR } from '@/lib/whatsapp'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Grava os clientes revisados. Normaliza telefone e NÃO duplica quem já
    existe (mesmo telefone). Devolve quantos entraram e quantos já existiam. */
@@ -15,12 +16,13 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { clientes } = await request.json() as { clientes: ClienteIn[] }
   if (!Array.isArray(clientes) || !clientes.length) return NextResponse.json({ ok: false, erro: 'Nada pra importar.' }, { status: 400 })
 
   /* telefones já existentes (últimos 8 dígitos) pra não duplicar */
-  const { data: existentes } = await supabase.from('clientes').select('telefone').eq('user_id', user.id).limit(5000)
+  const { data: existentes } = await supabase.from('clientes').select('telefone').eq('user_id', tenantId).limit(5000)
   const jaTem = new Set((existentes ?? []).map(c => String(c.telefone ?? '').replace(/\D/g, '').slice(-8)).filter(Boolean))
 
   const g = (v: unknown) => { const c = String(v ?? '').toUpperCase().charAt(0); return c === 'M' || c === 'F' ? c : null }
@@ -36,7 +38,7 @@ export async function POST(request: NextRequest) {
     if (last8 && jaTem.has(last8)) { duplicados++; continue }
     if (last8) jaTem.add(last8)
     rows.push({
-      user_id: user.id,
+      user_id: tenantId,
       nome: c.nome.trim(),
       telefone: digitos ? normalizarTelefoneBR(digitos) : null,
       genero: g(c.genero),

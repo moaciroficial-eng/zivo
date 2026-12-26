@@ -4,6 +4,7 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import type { Metadata } from 'next'
 import ClubeLogin from './ClubeLogin'
 import ClubeVitrine from './ClubeVitrine'
+import { lerSegredos } from '@/lib/segredos'
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params
@@ -20,7 +21,6 @@ type LojaClube = {
   clube_cadastro_aberto: boolean | null
   logo_url: string | null
   clube_como_comprar: string | null
-  mp_access_token: string | null
 }
 
 export default async function ClubePublicoPage({ params }: { params: Promise<{ slug: string }> }) {
@@ -28,7 +28,7 @@ export default async function ClubePublicoPage({ params }: { params: Promise<{ s
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
 
   const { data: loja } = await admin.from('loja_config')
-    .select('user_id, nome_loja, owner_phone, clube_ativo, clube_cadastro_aberto, logo_url, clube_como_comprar, mp_access_token')
+    .select('user_id, nome_loja, owner_phone, clube_ativo, clube_cadastro_aberto, logo_url, clube_como_comprar')
     .eq('clube_slug', slug).maybeSingle<LojaClube>()
 
   if (!loja || !loja.clube_ativo) {
@@ -115,5 +115,5 @@ export default async function ClubePublicoPage({ params }: { params: Promise<{ s
   }
   const itens = [...mapaG.values()].map(g => ({ ...g, tamanhos: g.opcoes.map(o => o.tamanho) }))
 
-  return <ClubeVitrine nomeLoja={nomeLoja} logo={loja.logo_url} comoComprar={loja.clube_como_comprar} ownerPhone={loja.owner_phone} slug={slug} email={email ?? ''} mpAtivo={!!loja.mp_access_token} itens={itens} />
+  return <ClubeVitrine nomeLoja={nomeLoja} logo={loja.logo_url} comoComprar={loja.clube_como_comprar} ownerPhone={loja.owner_phone} slug={slug} email={email ?? ''} mpAtivo={!!(await lerSegredos(admin, loja.user_id)).mp_access_token} itens={itens} />
 }

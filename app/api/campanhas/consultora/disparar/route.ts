@@ -5,6 +5,7 @@ import { enviarOferta } from '@/lib/agentes/envio'
 import { getLoja } from '@/lib/loja'
 import { normalizarTelefoneBR } from '@/lib/whatsapp'
 import { statusAprovadoTemplates } from '@/lib/whatsapp-provision'
+import { getTenantContext } from '@/lib/tenant'
 
 export const maxDuration = 120
 
@@ -39,6 +40,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { titulo, objetivo, marca, copy_texto, publico_ids, foto_url, produto_ids, data_evento, lembretes,
           intensidade, desconto, com_foto, publico_criterio } = await request.json()
@@ -47,7 +49,7 @@ export async function POST(request: NextRequest) {
   }
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  const loja = await getLoja(admin, user.id).catch(() => null)
+  const loja = await getLoja(admin, tenantId).catch(() => null)
   const nomeLoja = loja?.nomeLoja || 'a loja'
 
   const alvo = publico_ids.slice(0, MAX_POR_DISPARO)
@@ -60,14 +62,14 @@ export async function POST(request: NextRequest) {
     fotosResposta = [foto_url]
   } else if (Array.isArray(produto_ids) && produto_ids.length > 0) {
     const { data: fotos } = await admin.from('biblioteca_fotos')
-      .select('url').eq('user_id', user.id).overlaps('estoque_ids', produto_ids).limit(6)
+      .select('url').eq('user_id', tenantId).overlaps('estoque_ids', produto_ids).limit(6)
     fotosResposta = [...new Set((fotos ?? []).map((f: { url: string }) => f.url).filter(Boolean))].slice(0, 5)
   }
   let comFotoNaResposta = 0
 
   /* Cria a campanha ANTES do disparo pra linkar os leads (rastrear resultado) */
   const baseCampanha = {
-    user_id: user.id, nome: titulo || 'Campanha', objetivo: objetivo ?? null,
+    user_id: tenantId, nome: titulo || 'Campanha', objetivo: objetivo ?? null,
     produto_marca: marca ?? null, copy_whatsapp: copy_texto, tipo: 'interna', status: 'ativa',
   }
   /* Tenta gravar os atributos de aprendizado; se a migração ainda não rodou
@@ -87,8 +89,8 @@ export async function POST(request: NextRequest) {
   const campanhaId: string | null = campanhaRow?.id ?? null
 
   const [{ data: clientes }, { data: contatos }] = await Promise.all([
-    admin.from('clientes').select('id, nome, telefone').eq('user_id', user.id).in('id', alvo),
-    admin.from('whatsapp_contatos').select('id, phone, cliente_id').eq('user_id', user.id).limit(3000),
+    admin.from('clientes').select('id, nome, telefone').eq('user_id', tenantId).in('id', alvo),
+    admin.from('whatsapp_contatos').select('id, phone, cliente_id').eq('user_id', tenantId).limit(3000),
   ])
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const contatoPorCliente = new Map<string, any>()
@@ -132,7 +134,7 @@ export async function POST(request: NextRequest) {
     if (!phone) { falhas++; continue }
 
     const r = await enviarOferta(admin, {
-      userId: user.id,
+      userId: tenantId,
       contatoId,
       phone,
       texto: textoPersonalizado,
@@ -153,7 +155,7 @@ export async function POST(request: NextRequest) {
     if (campanhaId) {
       try {
         await admin.from('campanha_leads').insert({
-          user_id: user.id, campanha_id: campanhaId, cliente_id: cli.id,
+          user_id: tenantId, campanha_id: campanhaId, cliente_id: cli.id,
           contato_id: contatoId, phone, nome: cli.nome ?? null, status: 'novo',
         })
         if (contatoId) await admin.from('whatsapp_contatos').update({
@@ -166,7 +168,7 @@ export async function POST(request: NextRequest) {
 
     /* cadência */
     try {
-      await admin.from('inteligencia_acoes').insert({ user_id: user.id, cliente_id: cli.id, mensagem: textoPersonalizado, enviada_em: new Date().toISOString() })
+      await admin.from('inteligencia_acoes').insert({ user_id: tenantId, cliente_id: cli.id, mensagem: textoPersonalizado, enviada_em: new Date().toISOString() })
     } catch { /* ignora */ }
 
     enviadosCli.push(cli.id)
@@ -188,7 +190,7 @@ export async function POST(request: NextRequest) {
       const enviarEm = base.toISOString()
       for (const cid of enviadosCli) {
         rows.push({
-          user_id: user.id, tipo: 'campanha_lembrete', cliente_id: cid, campanha_id: campanhaId,
+          user_id: tenantId, tipo: 'campanha_lembrete', cliente_id: cid, campanha_id: campanhaId,
           conteudo: lem.copy, foto_url: lem.fotoUrl ?? null, enviar_em: enviarEm, enviada: false,
         })
       }

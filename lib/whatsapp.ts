@@ -1,32 +1,18 @@
-const INSTANCE     = process.env.ZAPI_INSTANCE_ID
-const TOKEN        = process.env.ZAPI_TOKEN
-const CLIENT_TOKEN = process.env.ZAPI_CLIENT_TOKEN?.replace(/^﻿/, '').trim()
-
 const META_PHONE_ID    = process.env.META_PHONE_NUMBER_ID
 const META_TOKEN       = process.env.META_ACCESS_TOKEN?.replace(/^﻿/, '').trim()
 const META_API_VERSION = process.env.META_API_VERSION || 'v21.0'
-const PROVIDER_GLOBAL  = (process.env.WHATSAPP_PROVIDER || 'zapi') as WhatsAppProvider
 
-/* Provedor de WhatsApp por loja. 'meta' = Cloud API oficial (sem risco
-   de ban, mas mensagens fora da janela de 24h exigem template aprovado);
-   'zapi' = gateway não-oficial (legado). */
-export type WhatsAppProvider = 'zapi' | 'meta'
-
-/* Credenciais por loja (multi-tenant). Se a loja não tiver as próprias,
-   cai no env global (a loja original / Moca).
-   Os campos Z-API ficam no topo por retrocompat (call sites antigos). */
-export type ZapiCreds = {
-  instanceId?: string | null
-  token?: string | null
-  clientToken?: string | null
-}
+/* WhatsApp é SÓ a Cloud API oficial da Meta (decisão do Moacir,
+   2026-12-26). Z-API/Evolution eram legado e foram removidos —
+   não existe fallback não-oficial: sem credencial Meta da loja,
+   o envio para com erro claro em vez de sair por outro número. */
 export type MetaCreds = {
   phoneNumberId?: string | null
   accessToken?: string | null
   wabaId?: string | null
 }
-export type WhatsAppCreds = ZapiCreds & {
-  provider?: WhatsAppProvider | null
+export type WhatsAppCreds = {
+  provider?: 'meta' | null
   meta?: MetaCreds
 }
 
@@ -34,13 +20,6 @@ export type WhatsAppCreds = ZapiCreds & {
    envio do caminho legado (quem chama sem creds E sem userId, resolvido
    pra loja original em credsPadrao). Loja identificada sem credencial
    própria NUNCA envia pelo número de outra loja: falta credencial, para. */
-function resolverCreds(creds?: ZapiCreds, permitirEnvGlobal = false) {
-  const instance = creds?.instanceId?.trim() || (permitirEnvGlobal ? INSTANCE : undefined)
-  const token = creds?.token?.trim() || (permitirEnvGlobal ? TOKEN : undefined)
-  const clientToken = (creds?.clientToken ?? (permitirEnvGlobal ? CLIENT_TOKEN : undefined))?.replace(/^﻿/, '').trim()
-  return { instance, token, clientToken }
-}
-
 function resolverMeta(meta?: MetaCreds, permitirEnvGlobal = false) {
   const phoneNumberId = meta?.phoneNumberId?.trim() || (permitirEnvGlobal ? META_PHONE_ID : undefined)
   const accessToken = (meta?.accessToken ?? (permitirEnvGlobal ? META_TOKEN : undefined))?.replace(/^﻿/, '').trim()
@@ -87,11 +66,8 @@ export function normalizarTelefoneBR(raw: string): string {
     : with55
 }
 
-/* Credenciais da loja original, lidas do banco quem chama não passa as
-   suas. Sem isto, todo handler que envia sem creds caía no Z-API do env
-   — a Z-API aceitava o POST e devolvia OK, então a resposta era gravada
-   no histórico mas NUNCA chegava no WhatsApp (instância desconectada).
-   Cache curto porque isso roda no caminho de cada envio. */
+/* Credenciais Meta da loja original, lidas do banco quando quem chama
+   não passa as suas. Cache curto porque isso roda no caminho de cada envio. */
 const CREDS_CACHE_MS = 60_000
 let credsCache: { at: number; creds: WhatsAppCreds | undefined } | null = null
 
@@ -144,10 +120,8 @@ export async function sendWhatsAppMessage({ phone, message, creds, userId, conte
   const legado = caminhoLegadoSemLoja(creds, userId)
   const efetivas = creds ?? await credsPara(userId)
   if (userId && !efetivas) throw new Error('WhatsApp não configurado para esta loja.')
-  const provider = efetivas?.provider || (legado ? PROVIDER_GLOBAL : 'meta')
   const number = normalizarTelefoneBR(phone)
-  if (provider === 'meta') return sendViaMeta(number, message, efetivas?.meta, contextMessageId, legado)
-  return sendViaZapi(number, message, efetivas, legado)
+  return sendViaMeta(number, message, efetivas?.meta, contextMessageId, legado)
 }
 
 /* Reage a uma mensagem com emoji (só Meta). emoji vazio remove a reação. */
@@ -166,34 +140,6 @@ export async function reactWhatsApp({ phone, messageId, emoji, creds, userId }: 
   })
   if (!res.ok) throw new Error(`Meta reação erro ${res.status}: ${await res.text()}`)
   return { ok: true }
-}
-
-/* ── Envio via Z-API (gateway não-oficial / legado) ─────────── */
-async function sendViaZapi(number: string, message: string, creds?: ZapiCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
-  const { instance, token, clientToken } = resolverCreds(creds, permitirEnvGlobal)
-  if (!instance || !token) {
-    throw new Error('Z-API não configurada. Verifique ZAPI_INSTANCE_ID e ZAPI_TOKEN.')
-  }
-  if (!clientToken) {
-    throw new Error('Z-API não configurada. Verifique ZAPI_CLIENT_TOKEN.')
-  }
-
-  const res = await fetch(`https://api.z-api.io/instances/${instance}/token/${token}/send-text`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Client-Token': clientToken,
-    },
-    body: JSON.stringify({ phone: number, message }),
-  })
-
-  if (!res.ok) {
-    const body = await res.text()
-    throw new Error(`Z-API erro ${res.status}: ${body}`)
-  }
-
-  const data = await res.json().catch(() => ({}))
-  return { messageId: data?.messageId ?? data?.zaapId ?? data?.id ?? undefined }
 }
 
 /* ── Envio via Meta Cloud API (oficial) ─────────────────────────
@@ -244,10 +190,8 @@ export async function sendWhatsAppImage({ phone, imageUrl, caption, creds, userI
   const legado = caminhoLegadoSemLoja(creds, userId)
   const efetivas = creds ?? await credsPara(userId)
   if (userId && !efetivas) throw new Error('WhatsApp não configurado para esta loja.')
-  const provider = efetivas?.provider || (legado ? PROVIDER_GLOBAL : 'meta')
   const number = normalizarTelefoneBR(phone)
-  if (provider === 'meta') return sendViaMetaImage(number, imageUrl, caption, efetivas?.meta, legado)
-  return sendViaZapiImage(number, imageUrl, caption, efetivas, legado)
+  return sendViaMetaImage(number, imageUrl, caption, efetivas?.meta, legado)
 }
 
 async function sendViaMetaImage(number: string, imageUrl: string, caption: string | undefined, meta?: MetaCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
@@ -266,19 +210,6 @@ async function sendViaMetaImage(number: string, imageUrl: string, caption: strin
   return { messageId: data?.messages?.[0]?.id ?? undefined }
 }
 
-async function sendViaZapiImage(number: string, imageUrl: string, caption: string | undefined, creds?: ZapiCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
-  const { instance, token, clientToken } = resolverCreds(creds, permitirEnvGlobal)
-  if (!instance || !token || !clientToken) throw new Error('Z-API não configurada.')
-  const res = await fetch(`https://api.z-api.io/instances/${instance}/token/${token}/send-image`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Client-Token': clientToken },
-    body: JSON.stringify({ phone: number, image: imageUrl, caption: caption ?? '' }),
-  })
-  if (!res.ok) throw new Error(`Z-API imagem erro ${res.status}: ${await res.text()}`)
-  const data = await res.json().catch(() => ({}))
-  return { messageId: data?.messageId ?? data?.zaapId ?? data?.id ?? undefined }
-}
-
 /* ══════════════════════════════════════════════════════════════
    VÍDEO — mesmo esquema da imagem: URL pública + legenda. Só na janela
    de 24h; Meta limita vídeo a 16MB. ══════════════════════════════ */
@@ -288,10 +219,8 @@ export async function sendWhatsAppVideo({ phone, videoUrl, caption, creds, userI
   const legado = caminhoLegadoSemLoja(creds, userId)
   const efetivas = creds ?? await credsPara(userId)
   if (userId && !efetivas) throw new Error('WhatsApp não configurado para esta loja.')
-  const provider = efetivas?.provider || (legado ? PROVIDER_GLOBAL : 'meta')
   const number = normalizarTelefoneBR(phone)
-  if (provider === 'meta') return sendViaMetaVideo(number, videoUrl, caption, efetivas?.meta, legado)
-  return sendViaZapiVideo(number, videoUrl, caption, efetivas, legado)
+  return sendViaMetaVideo(number, videoUrl, caption, efetivas?.meta, legado)
 }
 
 async function sendViaMetaVideo(number: string, videoUrl: string, caption: string | undefined, meta?: MetaCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
@@ -308,19 +237,6 @@ async function sendViaMetaVideo(number: string, videoUrl: string, caption: strin
   if (!res.ok) throw new Error(`Meta vídeo erro ${res.status}: ${await res.text()}`)
   const data = await res.json().catch(() => ({}))
   return { messageId: data?.messages?.[0]?.id ?? undefined }
-}
-
-async function sendViaZapiVideo(number: string, videoUrl: string, caption: string | undefined, creds?: ZapiCreds, permitirEnvGlobal = false): Promise<{ messageId?: string }> {
-  const { instance, token, clientToken } = resolverCreds(creds, permitirEnvGlobal)
-  if (!instance || !token || !clientToken) throw new Error('Z-API não configurada.')
-  const res = await fetch(`https://api.z-api.io/instances/${instance}/token/${token}/send-video`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Client-Token': clientToken },
-    body: JSON.stringify({ phone: number, video: videoUrl, caption: caption ?? '' }),
-  })
-  if (!res.ok) throw new Error(`Z-API vídeo erro ${res.status}: ${await res.text()}`)
-  const data = await res.json().catch(() => ({}))
-  return { messageId: data?.messageId ?? data?.zaapId ?? data?.id ?? undefined }
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -351,10 +267,8 @@ export type AudioOptions = { phone: string; audioUrl: string; creds?: WhatsAppCr
 
 export async function sendWhatsAppAudio({ phone, audioUrl, creds, userId }: AudioOptions): Promise<{ messageId?: string }> {
   const efetivas = creds ?? await credsPara(userId)
-  const provider = efetivas?.provider || PROVIDER_GLOBAL
   const number = normalizarTelefoneBR(phone)
-  if (provider === 'meta') return sendViaMetaAudio(number, audioUrl, efetivas?.meta)
-  return sendViaZapiAudio(number, audioUrl, efetivas)
+  return sendViaMetaAudio(number, audioUrl, efetivas?.meta)
 }
 
 async function sendViaMetaAudio(number: string, audioUrl: string, meta?: MetaCreds): Promise<{ messageId?: string }> {
@@ -396,19 +310,6 @@ async function sendViaMetaAudio(number: string, audioUrl: string, meta?: MetaCre
   return { messageId: data?.messages?.[0]?.id ?? undefined }
 }
 
-async function sendViaZapiAudio(number: string, audioUrl: string, creds?: ZapiCreds): Promise<{ messageId?: string }> {
-  const { instance, token, clientToken } = resolverCreds(creds)
-  if (!instance || !token || !clientToken) throw new Error('Z-API não configurada.')
-  const res = await fetch(`https://api.z-api.io/instances/${instance}/token/${token}/send-audio`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Client-Token': clientToken },
-    body: JSON.stringify({ phone: number, audio: audioUrl }),
-  })
-  if (!res.ok) throw new Error(`Z-API áudio erro ${res.status}: ${await res.text()}`)
-  const data = await res.json().catch(() => ({}))
-  return { messageId: data?.messageId ?? data?.zaapId ?? data?.id ?? undefined }
-}
-
 /* ── DOCUMENTO (Meta) — PDF/arquivo por URL pública, dentro da janela ── */
 export type DocumentoOptions = { phone: string; documentUrl: string; filename?: string; caption?: string; creds?: WhatsAppCreds; userId?: string }
 export async function sendWhatsAppDocument({ phone, documentUrl, filename, caption, creds, userId }: DocumentoOptions): Promise<{ messageId?: string }> {
@@ -431,9 +332,8 @@ export async function sendWhatsAppDocument({ phone, documentUrl, filename, capti
 /* ══════════════════════════════════════════════════════════════
    INTERATIVAS (Meta) — botões de resposta rápida e lista
 
-   Só funciona DENTRO da janela de 24h (mensagem livre) e só provider
-   meta -- Z-API não tem equivalente oficial, então não existe variante
-   sendViaZapi* aqui. Limites da própria API da Meta:
+   Só funciona DENTRO da janela de 24h (mensagem livre).
+   Limites da própria API da Meta:
    - botões: no máximo 3, título de cada um até 20 caracteres.
    - lista: até 10 linhas (title até 24 chars, id até 200 chars).
    A resposta do cliente (toque no botão/linha) chega no webhook como
@@ -518,7 +418,7 @@ export async function marcarComoLida({ messageId, creds, userId, digitando }: { 
    A Meta só deixa iniciar conversa (aniversário, campanha, cadastro,
    reativação) com um template aprovado. As variáveis {{1}}, {{2}}...
    entram em `variaveis` na ORDEM. Idioma padrão pt_BR (nossos modelos).
-   Só funciona com provider=meta — Z-API não tem template.
+   Template é recurso da Cloud API oficial da Meta.
    ══════════════════════════════════════════════════════════════ */
 export type TemplateOptions = {
   phone: string

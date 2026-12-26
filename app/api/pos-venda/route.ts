@@ -4,11 +4,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { enviarOferta } from '@/lib/agentes/envio'
 import { getLoja } from '@/lib/loja'
 import { normalizarTelefoneBR, primeiroNome } from '@/lib/whatsapp'
+import { getTenantContext } from '@/lib/tenant'
 
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false, motivo: 'sem sessão' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { clienteId, clienteNome } = await request.json()
   if (!clienteId) return NextResponse.json({ ok: false, motivo: 'sem clienteId' })
@@ -22,7 +24,7 @@ export async function POST(request: NextRequest) {
   let contato: { id: string; phone: string; nome: string | null } | null = null
   const { data: c1 } = await admin
     .from('whatsapp_contatos').select('id, phone, nome')
-    .eq('user_id', user.id).eq('cliente_id', clienteId).maybeSingle()
+    .eq('user_id', tenantId).eq('cliente_id', clienteId).maybeSingle()
 
   if (c1?.phone) {
     contato = c1
@@ -30,13 +32,13 @@ export async function POST(request: NextRequest) {
     /* 2. Fallback: acha pelo telefone do cliente; se não existir contato, CRIA
        (assim a venda de balcão vira um contato e aparece no WhatsApp do Terny). */
     const { data: cliente } = await admin
-      .from('clientes').select('telefone, nome').eq('id', clienteId).eq('user_id', user.id).maybeSingle()
+      .from('clientes').select('telefone, nome').eq('id', clienteId).eq('user_id', tenantId).maybeSingle()
 
     if (cliente?.telefone) {
       const phoneLast = cliente.telefone.replace(/\D/g, '').slice(-8)
       const { data: c2 } = await admin
         .from('whatsapp_contatos').select('id, phone, nome')
-        .eq('user_id', user.id).ilike('phone', `%${phoneLast}`).maybeSingle()
+        .eq('user_id', tenantId).ilike('phone', `%${phoneLast}`).maybeSingle()
 
       if (c2?.phone) {
         contato = { ...c2, nome: c2.nome ?? cliente.nome }
@@ -44,7 +46,7 @@ export async function POST(request: NextRequest) {
       } else {
         const phone = normalizarTelefoneBR(cliente.telefone)
         const { data: novo } = await admin.from('whatsapp_contatos').insert({
-          user_id: user.id, phone, nome: cliente.nome ?? clienteNome ?? null, cliente_id: clienteId,
+          user_id: tenantId, phone, nome: cliente.nome ?? clienteNome ?? null, cliente_id: clienteId,
         }).select('id, phone, nome').single()
         if (novo?.phone) contato = novo
       }
@@ -55,7 +57,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, motivo: 'sem telefone' })
   }
 
-  const loja = await getLoja(admin, user.id).catch(() => null)
+  const loja = await getLoja(admin, tenantId).catch(() => null)
   const nomeLoja = loja?.nomeLoja || 'a loja'
   const nomeCliente = primeiroNome(contato.nome ?? clienteNome)  // '' se for email/vazio
   const saud = nomeCliente ? `, ${nomeCliente}` : ''
@@ -70,7 +72,7 @@ export async function POST(request: NextRequest) {
      Sem isso, venda de balcão (cliente frio) era rejeitada pela Meta e a
      mensagem nem aparecia no histórico. */
   const r = await enviarOferta(admin, {
-    userId: user.id,
+    userId: tenantId,
     contatoId: contato.id,
     phone: contato.phone,
     texto: mensagem,

@@ -6,6 +6,7 @@ import { getLoja } from '@/lib/loja'
 import { normalizarTelefoneBR } from '@/lib/whatsapp'
 import { templateNovoParaOportunidade } from '@/lib/inteligencia/copy'
 import { statusAprovadoTemplates } from '@/lib/whatsapp-provision'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Envia a oferta de um contato do PLANO DIÁRIO pelo Terny (não abre WhatsApp
    externo): window-aware (quente=texto, frio=template), grava no chat e conta
@@ -26,6 +27,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { clienteId, nome, telefone, mensagem, foto_url, tipo, produtoNome, marca, tamanho, motivo } = await request.json()
   if (!mensagem || (!clienteId && !telefone)) return NextResponse.json({ ok: false, erro: 'faltam dados' }, { status: 400 })
@@ -36,27 +38,27 @@ export async function POST(request: NextRequest) {
   let contato: { id: string; phone: string; nome: string | null } | null = null
   if (clienteId) {
     const { data: c1 } = await admin.from('whatsapp_contatos').select('id, phone, nome')
-      .eq('user_id', user.id).eq('cliente_id', clienteId).maybeSingle()
+      .eq('user_id', tenantId).eq('cliente_id', clienteId).maybeSingle()
     if (c1?.phone) contato = c1
   }
   if (!contato && telefone) {
     const last8 = String(telefone).replace(/\D/g, '').slice(-8)
     const { data: c2 } = await admin.from('whatsapp_contatos').select('id, phone, nome')
-      .eq('user_id', user.id).ilike('phone', `%${last8}`).maybeSingle()
+      .eq('user_id', tenantId).ilike('phone', `%${last8}`).maybeSingle()
     if (c2?.phone) {
       contato = c2
       if (clienteId) await admin.from('whatsapp_contatos').update({ cliente_id: clienteId }).eq('id', c2.id)
     } else {
       const phone = normalizarTelefoneBR(telefone)
       const { data: novo } = await admin.from('whatsapp_contatos')
-        .insert({ user_id: user.id, phone, nome: nome ?? null, cliente_id: clienteId ?? null })
+        .insert({ user_id: tenantId, phone, nome: nome ?? null, cliente_id: clienteId ?? null })
         .select('id, phone, nome').single()
       if (novo?.phone) contato = novo
     }
   }
   if (!contato?.phone) return NextResponse.json({ ok: false, erro: 'contato sem telefone' })
 
-  const loja = await getLoja(admin, user.id).catch(() => null)
+  const loja = await getLoja(admin, tenantId).catch(() => null)
   const nomeLoja = loja?.nomeLoja || 'a loja'
   const primeiroNome = (contato.nome ?? nome ?? 'você').split(' ')[0]
   const texto = String(mensagem).replace(/\{saudacao\}/gi, saudacaoBR()).replace(/\{nome\}/gi, primeiroNome)
@@ -79,7 +81,7 @@ export async function POST(request: NextRequest) {
   }
 
   const r = await enviarOferta(admin, {
-    userId: user.id, contatoId: contato.id, phone: contato.phone,
+    userId: tenantId, contatoId: contato.id, phone: contato.phone,
     texto, templateName,
     templateVars,
     fotoUrl: foto_url ?? null, templateFotoName: 'oferta_com_foto',
@@ -89,7 +91,7 @@ export async function POST(request: NextRequest) {
 
   /* cadência: não sugerir o mesmo cliente de novo tão cedo */
   if (clienteId) {
-    try { await admin.from('inteligencia_acoes').insert({ user_id: user.id, cliente_id: clienteId, mensagem: texto, enviada_em: new Date().toISOString() }) } catch { /* ignora */ }
+    try { await admin.from('inteligencia_acoes').insert({ user_id: tenantId, cliente_id: clienteId, mensagem: texto, enviada_em: new Date().toISOString() }) } catch { /* ignora */ }
   }
 
   return NextResponse.json({ ok: true, via: r.via })
