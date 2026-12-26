@@ -1,4 +1,5 @@
 import { cookies } from 'next/headers'
+import { lerCookieClube } from '@/lib/clube-sessao'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import type { Metadata } from 'next'
 import ClubeLogin from './ClubeLogin'
@@ -46,7 +47,7 @@ export default async function ClubePublicoPage({ params }: { params: Promise<{ s
 
   // Já logado? (cookie com o email do membro)
   const store = await cookies()
-  const email = store.get(`clube_${slug}`)?.value ?? null
+  const email = lerCookieClube(slug, store.get(`clube_${slug}`)?.value)
   let membro = false
   if (email) {
     const { data: m } = await admin.from('clube_membros')

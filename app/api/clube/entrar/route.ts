@@ -2,6 +2,7 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 import { NextRequest, NextResponse } from 'next/server'
 import { rateLimit, ipDaRequisicao } from '@/lib/rate-limit'
+import { criarCookieClube } from '@/lib/clube-sessao'
 
 /* Login/cadastro do VIP no clube (público). Se o cadastro está aberto,
    qualquer email entra e vira membro. Se está fechado, só quem já é membro. */
@@ -74,6 +75,6 @@ export async function POST(request: NextRequest) {
   }
 
   const store = await cookies()
-  store.set(`clube_${slug}`, e, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 24 * 180 })
+  store.set(`clube_${slug}`, criarCookieClube(slug, e), { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 24 * 180 })
   return NextResponse.json({ ok: true })
 }

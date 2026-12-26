@@ -1,6 +1,8 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { rateLimit, ipDaRequisicao } from '@/lib/rate-limit'
+import { cookies } from 'next/headers'
+import { lerCookieClube } from '@/lib/clube-sessao'
 
 /* Cria um checkout do Mercado Pago pra uma peça do clube.
    Retorna a URL (init_point) pra redirecionar o cliente. O pagamento é
@@ -20,14 +22,22 @@ export async function POST(request: NextRequest) {
   const carrinho: ItemCarrinho[] = Array.isArray(body.itens) && body.itens.length
     ? body.itens
     : (body.estoqueId ? [{ estoqueId: body.estoqueId, tamanho: body.tamanho }] : [])
-  const email = body.email
   if (!slug || carrinho.length === 0) return NextResponse.json({ ok: false, erro: 'Dados incompletos.' }, { status: 400 })
+
+  /* Compra é só pra membro logado: o e-mail vem do cookie assinado,
+     nunca do corpo da requisição (achado S-07, Fase 1). */
+  const store = await cookies()
+  const email = lerCookieClube(slug, store.get(`clube_${slug}`)?.value)
+  if (!email) return NextResponse.json({ ok: false, erro: 'Entre no clube pra comprar.' }, { status: 401 })
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
 
   const { data: loja } = await admin.from('loja_config')
     .select('user_id, nome_loja, clube_ativo, mp_access_token').eq('clube_slug', slug).maybeSingle()
   if (!loja || !loja.clube_ativo) return NextResponse.json({ ok: false, erro: 'Clube indisponível.' })
+  const { data: membro } = await admin.from('clube_membros')
+    .select('id').eq('user_id', loja.user_id).ilike('email', email).maybeSingle()
+  if (!membro) return NextResponse.json({ ok: false, erro: 'Entre no clube pra comprar.' }, { status: 401 })
   if (!loja.mp_access_token) return NextResponse.json({ ok: false, erro: 'Pagamento online não configurado.' })
 
   // valida cada item e monta os itens do MP + do pedido
