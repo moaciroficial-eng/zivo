@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { preservarSegredoSalvo } from '@/lib/seguranca'
 
 type Cfg = {
   nome_loja: string | null
@@ -12,6 +13,7 @@ type Cfg = {
   fiscal_ie: string | null
   fiscal_regime: string | null
   fiscal_csc: string | null
+  fiscal_csc_configurado?: boolean
   fiscal_csc_id: string | null
   fiscal_ambiente: string | null
   fiscal_cep: string | null
@@ -151,7 +153,7 @@ export default function FiscalConfigClient({ user, cfg, temSenha }: { user: { id
       if (soDigitos(cnpj).length !== 14) { showToast('Informe um CNPJ válido (14 dígitos).', false); return }
       if (!razao.trim()) { showToast('Informe a razão social.', false); return }
       if (!ie.trim()) { showToast('Informe a Inscrição Estadual.', false); return }
-      if (!csc.trim() || !cscId.trim()) { showToast('Informe o CSC e o ID do CSC (NFC-e).', false); return }
+      if ((!csc.trim() && !cfg?.fiscal_csc_configurado) || !cscId.trim()) { showToast('Informe o CSC e o ID do CSC (NFC-e).', false); return }
       if (!codMun) { showToast('Busque o CEP pra preencher o código do município.', false); return }
       if (!certPath) { showToast('Envie o certificado digital (.pfx).', false); return }
       if (!temSenha && !senha) { showToast('Informe a senha do certificado.', false); return }
@@ -164,7 +166,6 @@ export default function FiscalConfigClient({ user, cfg, temSenha }: { user: { id
       fiscal_razao_social: razao.trim() || null,
       fiscal_ie: ie.trim() || null,
       fiscal_regime: regime,
-      fiscal_csc: csc.trim() || null,
       fiscal_csc_id: cscId.trim() || null,
       fiscal_ambiente: ambiente,
       fiscal_cep: soDigitos(cep) || null,
@@ -177,6 +178,7 @@ export default function FiscalConfigClient({ user, cfg, temSenha }: { user: { id
       fiscal_cert_path: certPath || null,
       fiscal_cert_validade: validade || null,
     }
+    if (!preservarSegredoSalvo(csc)) payload.fiscal_csc = csc.trim()  // máscara/vazio = mantém o CSC salvo
     if (senha) payload.fiscal_cert_senha = senha  // só sobrescreve se digitou uma nova
     const { error } = await supabase.from('loja_config').upsert(payload, { onConflict: 'user_id' })
     setSaving(false)

@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import FiscalConfigClient from './FiscalConfigClient'
+import { mascararSegredo } from '@/lib/seguranca'
 
 export const metadata: Metadata = { title: 'Configuração Fiscal — Terny' }
 
@@ -20,10 +21,16 @@ export default async function FiscalConfigPage() {
   const { data: cfgSenha } = await supabase
     .from('loja_config').select('fiscal_cert_senha').eq('user_id', user.id).maybeSingle()
 
+  /* CSC é segredo fiscal: a tela recebe só máscara + se existe,
+     nunca o valor (achado S-08, Fase 1). */
+  const cfgSegura = cfg
+    ? { ...cfg, fiscal_csc: mascararSegredo(cfg.fiscal_csc), fiscal_csc_configurado: !!cfg.fiscal_csc }
+    : null
+
   return (
     <FiscalConfigClient
       user={{ id: user.id, email: user.email ?? '' }}
-      cfg={cfg ?? null}
+      cfg={cfgSegura}
       temSenha={!!cfgSenha?.fiscal_cert_senha}
     />
   )
