@@ -20,7 +20,7 @@ export default function WhatsAppStatusCard() {
         const { data: rows } = await supabase
           .from('whatsapp_contatos')
           .select('nao_lidas')
-          .eq('user_id', uid)
+          
         setConversas((rows ?? []).filter(r => ((r.nao_lidas as number) ?? 0) > 0).length)
       }
       carregar()

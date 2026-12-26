@@ -4,6 +4,7 @@ import { sendWhatsAppAudio } from '@/lib/whatsapp'
 import { getLoja } from '@/lib/loja'
 import { logErro } from '@/lib/log-erro'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Envia uma nota de voz pelo inbox do Terny. O navegador já converteu pra
    OGG/Opus e subiu em audios/<uid>/... antes de chamar aqui -- esta rota só
@@ -12,6 +13,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   let phone: string, audioUrl: string, contatoId: string | undefined, duracaoSeg: number | undefined
   try {
@@ -30,18 +32,18 @@ export async function POST(request: NextRequest) {
      não dá pra registrar envio na conversa de outra loja. */
   if (contatoId) {
     const { data: contato } = await admin.from('whatsapp_contatos').select('id, phone')
-      .eq('id', contatoId).eq('user_id', user.id).maybeSingle()
+      .eq('id', contatoId).eq('user_id', tenantId).maybeSingle()
     if (!contato) return new NextResponse('Contato não encontrado.', { status: 404 })
     phone = contato.phone
   }
-  const loja = await getLoja(admin, user.id).catch(() => null)
+  const loja = await getLoja(admin, tenantId).catch(() => null)
 
   let messageId: string | undefined
   try {
-    const r = await sendWhatsAppAudio({ phone, audioUrl, creds: loja?.creds, userId: user.id })
+    const r = await sendWhatsAppAudio({ phone, audioUrl, creds: loja?.creds, userId: tenantId })
     messageId = r.messageId
   } catch (err) {
-    await logErro('whatsapp/send-audio', err, { phone }, user.id)
+    await logErro('whatsapp/send-audio', err, { phone }, tenantId)
     return new NextResponse(String(err), { status: 500 })
   }
 
@@ -51,14 +53,14 @@ export async function POST(request: NextRequest) {
       const normalized = phone.replace(/\D/g, '')
       const number = normalized.startsWith('55') ? normalized : `55${normalized}`
       const { data: c } = await admin.from('whatsapp_contatos').select('id')
-        .eq('user_id', user.id).eq('phone', number).maybeSingle()
+        .eq('user_id', tenantId).eq('phone', number).maybeSingle()
       cId = c?.id
     }
     if (cId) {
       const timestamp = new Date().toISOString()
       const preview = '🎵 Áudio'
       await admin.from('whatsapp_mensagens').insert({
-        user_id: user.id,
+        user_id: tenantId,
         contato_id: cId,
         message_id: messageId ?? null,
         direcao: 'enviada',
@@ -70,10 +72,10 @@ export async function POST(request: NextRequest) {
       })
       await admin.from('whatsapp_contatos').update({
         ultima_mensagem: preview, ultima_mensagem_at: timestamp,
-      }).eq('id', cId)
+      }).eq('id', cId).eq('user_id', tenantId)
     }
   } catch (err) {
-    await logErro('whatsapp/send-audio:save', err, undefined, user.id)
+    await logErro('whatsapp/send-audio:save', err, undefined, tenantId)
   }
 
   return NextResponse.json({ ok: true })

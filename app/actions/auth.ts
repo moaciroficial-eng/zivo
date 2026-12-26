@@ -2,6 +2,8 @@
 
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { adminClient } from '@/lib/supabase/admin'
+import { garantirOrganizacao } from '@/lib/tenant'
 
 export type LoginState = { error: string } | undefined
 export type ActionState = { error?: string; success?: string } | undefined
@@ -38,8 +40,8 @@ export async function signup(_state: ActionState, formData: FormData): Promise<A
     return { error: 'Preencha todos os campos.' }
   }
 
-  if (password.length < 6) {
-    return { error: 'A senha deve ter pelo menos 6 caracteres.' }
+  if (password.length < 8) {
+    return { error: 'A senha deve ter pelo menos 8 caracteres.' }
   }
 
   const { data, error } = await supabase.auth.signUp({ email, password })
@@ -52,10 +54,16 @@ export async function signup(_state: ActionState, formData: FormData): Promise<A
   }
 
   if (data.user) {
-    await supabase.from('loja_config').upsert({
+    /* Loja nova nasce completa: loja_config + organização + membro
+       owner + assinatura trial (garantirOrganizacao é idempotente e
+       degrada pré-migration). Se o e-mail ainda precisa confirmar,
+       o provisionamento completa no primeiro login (getTenantContext). */
+    const admin = adminClient()
+    await admin.from('loja_config').upsert({
       user_id:   data.user.id,
       nome_loja: nomeLoja,
     }, { onConflict: 'user_id' })
+    await garantirOrganizacao(admin, { id: data.user.id, email }, nomeLoja)
   }
 
   redirect('/onboarding')

@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { getModo } from '@/lib/modo'
 import { dataLoja, hojeLoja } from '@/lib/crediario'
 import VendasClient from './VendasClient'
+import { getTenantContext } from '@/lib/tenant'
 
 export const metadata: Metadata = { title: 'Vendas — Terny' }
 
@@ -35,6 +36,7 @@ export default async function VendasPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const today = hojeLoja()
   const d = new Date(today + 'T00:00:00.000Z')
@@ -42,19 +44,19 @@ export default async function VendasPage() {
   const tomorrow = d.toISOString().split('T')[0]
 
   const [{ data: vendas }, clientesRes, { data: estoque }, { data: crediarios }, { data: insights }, { data: fotos }, { data: notas }, { data: cfgFiscal }] = await Promise.all([
-    supabase.from('vendas').select('*').eq('user_id', user.id).order('data_venda', { ascending: false }),
-    supabase.from('clientes').select('id, nome, telefone, dependentes, saldo_credito, observacoes, origem_lead').eq('user_id', user.id).order('nome'),
+    supabase.from('vendas').select('*').eq('user_id', tenantId).order('data_venda', { ascending: false }),
+    supabase.from('clientes').select('id, nome, telefone, dependentes, saldo_credito, observacoes, origem_lead').eq('user_id', tenantId).order('nome'),
     supabase.from('estoque').select('id, nome, marca, cor, codigo_barras, codigo_produto, preco_venda, preco_custo, preco_promocional, promocao_valida_until, status, tamanhos')
-      .eq('user_id', user.id).not('status', 'eq', 'vendido').order('nome'),
-    supabase.from('crediario').select('*, parcelas_crediario(*)').eq('user_id', user.id)
+      .eq('user_id', tenantId).not('status', 'eq', 'vendido').order('nome'),
+    supabase.from('crediario').select('*, parcelas_crediario(*)').eq('user_id', tenantId)
       .eq('status', 'aberto').order('created_at', { ascending: false }),
     /* marca principal por cliente — pra sugerir a observação na venda */
-    supabase.from('contato_insights').select('cliente_id, marca_principal, fidelidade_marca').eq('user_id', user.id),
-    supabase.from('biblioteca_fotos').select('url, estoque_ids').eq('user_id', user.id),
+    supabase.from('contato_insights').select('cliente_id, marca_principal, fidelidade_marca').eq('user_id', tenantId),
+    supabase.from('biblioteca_fotos').select('url, estoque_ids').eq('user_id', tenantId),
     /* cupons/notas já emitidos (pra mostrar status por venda) */
-    supabase.from('notas_fiscais').select('venda_id, status, numero, url_danfe, mensagem').eq('user_id', user.id),
+    supabase.from('notas_fiscais').select('venda_id, status, numero, url_danfe, mensagem').eq('user_id', tenantId),
     /* emissão fiscal está ligada? */
-    supabase.from('loja_config').select('fiscal_ativo').eq('user_id', user.id).maybeSingle(),
+    supabase.from('loja_config').select('fiscal_ativo').eq('user_id', tenantId).maybeSingle(),
   ])
 
   /* Clientes da Nova Venda: se a consulta completa falhar (ex.: coluna de
@@ -65,7 +67,7 @@ export default async function VendasPage() {
   if (clientesRes.error || !clientes) {
     console.error('[vendas] consulta completa de clientes falhou, usando básica:', clientesRes.error?.message)
     const basica = await supabase.from('clientes')
-      .select('id, nome, telefone, observacoes').eq('user_id', user.id).order('nome')
+      .select('id, nome, telefone, observacoes').eq('user_id', tenantId).order('nome')
     if (basica.error) console.error('[vendas] consulta básica de clientes falhou:', basica.error.message)
     clientes = (basica.data ?? []) as typeof clientes
   }
@@ -100,11 +102,11 @@ export default async function VendasPage() {
      migration da Fase 1 a tabela/coluna não existe: erro vira lista
      vazia/mapa vazio, sem quebrar a tela (preview = banco real). */
   const [{ data: pagamentosCrediario }, entradaRes] = await Promise.all([
-    supabase.from('crediario_pagamentos').select('*').eq('user_id', user.id)
+    supabase.from('crediario_pagamentos').select('*').eq('user_id', tenantId)
       .order('data_pagamento', { ascending: false })
       .order('registrado_em', { ascending: false }),
     supabase.from('crediario').select('venda_id, forma_entrada')
-      .eq('user_id', user.id).not('forma_entrada', 'is', null),
+      .eq('user_id', tenantId).not('forma_entrada', 'is', null),
   ])
   const entradaFormaPorVenda: Record<string, string> = {}
   for (const c of (entradaRes.data ?? []) as { venda_id: string | null; forma_entrada: string | null }[]) {
@@ -112,7 +114,7 @@ export default async function VendasPage() {
   }
 
   let { data: caixaAtual } = await supabase.from('caixas')
-    .select('*').eq('user_id', user.id).eq('status', 'aberto').maybeSingle()
+    .select('*').eq('user_id', tenantId).eq('status', 'aberto').maybeSingle()
 
   // Auto-fecha caixa de dia anterior que ficou aberto
   if (caixaAtual && dataLoja(caixaAtual.data_abertura) !== today) {
@@ -133,13 +135,13 @@ export default async function VendasPage() {
   // Auto-abre caixa do dia se ainda não existe nenhum (aberto ou fechado) hoje
   if (!caixaAtual) {
     const { data: caixasHoje } = await supabase.from('caixas')
-      .select('id').eq('user_id', user.id)
+      .select('id').eq('user_id', tenantId)
       .gte('data_abertura', `${today}T00:00:00-03:00`).lt('data_abertura', `${tomorrow}T00:00:00-03:00`)
       .limit(1)
 
     if (!caixasHoje?.length) {
       const { data: novoCaixa } = await supabase.from('caixas').insert({
-        user_id: user.id,
+        user_id: tenantId,
         troco_inicial: 0,
         status: 'aberto',
       }).select().single()
@@ -148,7 +150,7 @@ export default async function VendasPage() {
   }
 
   const { data: historicoCaixas } = await supabase.from('caixas').select('*')
-    .eq('user_id', user.id).eq('status', 'fechado')
+    .eq('user_id', tenantId).eq('status', 'fechado')
     .order('data_fechamento', { ascending: false }).limit(20)
 
   // Modo funcionária: só mostra vendas do mês atual (esconde meses anteriores)
@@ -161,7 +163,7 @@ export default async function VendasPage() {
 
   return (
     <VendasClient
-      user={{ id: user.id, email: user.email ?? '' }}
+      user={{ id: tenantId, email: user.email ?? '' }}
       initialVendas={vendasVisiveis}
       clientes={clientes ?? []}
       estoqueItems={estoque ?? []}

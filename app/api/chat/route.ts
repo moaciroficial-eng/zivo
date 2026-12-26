@@ -2,6 +2,8 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createServerClient } from '@supabase/ssr'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import type { NextRequest } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
+import { bloqueioIA } from '@/lib/acesso-loja'
 
 const anthropic = new Anthropic()
 
@@ -13,6 +15,9 @@ export async function POST(request: NextRequest) {
   )
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new Response('Unauthorized', { status: 401 })
+  const ctx = await getTenantContext()
+  const tenantId = ctx?.tenantId ?? user.id
+  if (ctx) { const bloqueio = await bloqueioIA(ctx); if (bloqueio) return bloqueio }
 
   const admin = createAdmin(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -33,14 +38,14 @@ export async function POST(request: NextRequest) {
     { data: config },
     { data: waMensagens },
   ] = await Promise.all([
-    admin.from('vendas').select('id,cliente_id,cliente_nome,valor,data_venda,produtos,forma_pagamento,presente,tipo_presente').eq('user_id', user.id).order('data_venda', { ascending: false }),
-    admin.from('clientes').select('id,nome,telefone,tamanho_camiseta,tamanho_calca,tamanho_tenis,data_nascimento,observacoes').eq('user_id', user.id),
-    admin.from('estoque').select('id,nome,marca,categoria,tamanhos,preco_custo,preco_venda,data_entrada').eq('user_id', user.id),
-    admin.from('eventos').select('nome,data,descricao').eq('user_id', user.id).order('data', { ascending: true }).limit(30),
-    admin.from('loja_config').select('nome_loja,horario,info_extra').eq('user_id', user.id).maybeSingle(),
+    admin.from('vendas').select('id,cliente_id,cliente_nome,valor,data_venda,produtos,forma_pagamento,presente,tipo_presente').eq('user_id', tenantId).order('data_venda', { ascending: false }),
+    admin.from('clientes').select('id,nome,telefone,tamanho_camiseta,tamanho_calca,tamanho_tenis,data_nascimento,observacoes').eq('user_id', tenantId),
+    admin.from('estoque').select('id,nome,marca,categoria,tamanhos,preco_custo,preco_venda,data_entrada').eq('user_id', tenantId),
+    admin.from('eventos').select('nome,data,descricao').eq('user_id', tenantId).order('data', { ascending: true }).limit(30),
+    admin.from('loja_config').select('nome_loja,horario,info_extra').eq('user_id', tenantId).maybeSingle(),
     admin.from('whatsapp_mensagens')
       .select('direcao,conteudo,timestamp,whatsapp_contatos(nome,phone)')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .order('timestamp', { ascending: false })
       .limit(60),
   ])

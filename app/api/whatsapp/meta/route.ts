@@ -5,6 +5,7 @@ import { NextResponse, after } from 'next/server'
 import { processarEventoInbound } from '@/lib/whatsapp-inbound'
 import { getLojaByMetaPhoneId } from '@/lib/loja'
 import { logErro } from '@/lib/log-erro'
+import { subirMidiaConversa } from '@/lib/midia-privada'
 
 const META_API_VERSION = process.env.META_API_VERSION || 'v21.0'
 
@@ -25,7 +26,8 @@ function assinaturaMetaValida(rawBody: string, header: string | null): boolean {
 }
 
 /* Baixa a mídia da Meta (URL protegida por token, expira) e re-hospeda no
-   storage público pra o inbox conseguir exibir. Retorna a URL pública. */
+   bucket PRIVADO de conversas (S-11) pro inbox exibir via rota
+   autenticada. Retorna a URL pra gravar na mensagem. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function baixarMidiaMeta(mediaId: string, accessToken: string, supabase: any, userId: string): Promise<string | null> {
   try {
@@ -42,12 +44,7 @@ async function baixarMidiaMeta(mediaId: string, accessToken: string, supabase: a
     if (!bin.ok) return null
     const buf = Buffer.from(await bin.arrayBuffer())
 
-    const ext = (mime.split('/')[1] || 'jpg').split(';')[0]
-    const path = `whatsapp/${userId}/${Date.now()}-${mediaId}.${ext}`
-    const { data, error } = await supabase.storage.from('biblioteca').upload(path, buf, { contentType: mime })
-    if (error) return null
-    const { data: pub } = supabase.storage.from('biblioteca').getPublicUrl(data.path)
-    return pub?.publicUrl ?? null
+    return await subirMidiaConversa(supabase, userId, buf, mime, mediaId)
   } catch {
     return null
   }
@@ -57,9 +54,8 @@ async function baixarMidiaMeta(mediaId: string, accessToken: string, supabase: a
    Webhook da Meta WhatsApp Cloud API (oficial)
 
    GET  → verificação (a Meta chama uma vez com hub.challenge).
-   POST → eventos. O formato da Meta é totalmente diferente da Z-API,
-          então normalizamos cada mensagem/status pro shape "raiz da
-          Z-API" e mandamos pro pipeline compartilhado. A loja é
+   POST → eventos. Normalizamos cada mensagem/status pro shape
+          interno e mandamos pro pipeline de inbound. A loja é
           resolvida pelo phone_number_id (a Meta diz qual número recebeu).
    ══════════════════════════════════════════════════════════════ */
 
@@ -76,7 +72,7 @@ export async function GET(request: NextRequest) {
   return new NextResponse('Forbidden', { status: 403 })
 }
 
-/* ── Normalização Meta → shape Z-API ───────────────────────────── */
+/* ── Normalização Meta → shape interno ─────────────────────────── */
 type MetaMessage = Record<string, unknown>
 
 function normalizarMensagem(m: MetaMessage, nomeContato: string | null): Record<string, unknown> {

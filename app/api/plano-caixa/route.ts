@@ -1,6 +1,7 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 /* ── PLANO DE CAIXA ──────────────────────────────────────────────
    Monta um plano de promoção pra LEVANTAR CAIXA equilibrando o estoque:
@@ -33,6 +34,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const body = await request.json().catch(() => ({}))
   const meta = Math.max(0, Number(body?.meta) || 10000)
@@ -41,12 +43,12 @@ export async function POST(request: NextRequest) {
 
   const { data: estoque } = await admin.from('estoque')
     .select('id, nome, marca, cor, tamanhos, preco_venda, preco_custo, data_entrada, created_at, status, nfe_grupo_id')
-    .eq('user_id', user.id).eq('status', 'disponivel')
+    .eq('user_id', tenantId).eq('status', 'disponivel')
 
   const itens = (estoque ?? []) as EstoqueRow[]
 
   /* Fotos da biblioteca (estoque_id → url) */
-  const { data: fotos } = await admin.from('biblioteca_fotos').select('url, estoque_ids').eq('user_id', user.id)
+  const { data: fotos } = await admin.from('biblioteca_fotos').select('url, estoque_ids').eq('user_id', tenantId)
   const fotoMap: Record<string, string> = {}
   for (const f of (fotos ?? []) as { url: string; estoque_ids: string[] | null }[]) {
     for (const id of (f.estoque_ids ?? [])) if (!fotoMap[id]) fotoMap[id] = f.url
@@ -62,7 +64,7 @@ export async function POST(request: NextRequest) {
   const normTam = (t: unknown) => String(t ?? '').trim().toUpperCase()
 
   /* Histórico: quanto cada TAMANHO já VENDEU ("o que mais sai") */
-  const { data: vendas } = await admin.from('vendas').select('produtos').eq('user_id', user.id)
+  const { data: vendas } = await admin.from('vendas').select('produtos').eq('user_id', tenantId)
   const vendidoPorTam = new Map<string, number>()
   for (const v of (vendas ?? [])) {
     const prods = Array.isArray((v as { produtos?: unknown }).produtos) ? (v as { produtos: { tamanho?: unknown; qtd?: unknown }[] }).produtos : []

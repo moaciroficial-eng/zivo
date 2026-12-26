@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import TemplatesClient from './TemplatesClient'
+import { getTenantContext } from '@/lib/tenant'
 
 export const metadata: Metadata = { title: 'WhatsApp · Templates — Terny' }
 
@@ -37,11 +38,12 @@ export default async function WhatsAppTemplatesPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { data: config } = await supabase
     .from('loja_config')
     .select('nome_loja, endereco')
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .maybeSingle()
 
   const rodapeSugerido = montarRodapeSugerido(config?.nome_loja, config?.endereco)

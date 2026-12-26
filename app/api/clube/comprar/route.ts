@@ -1,8 +1,10 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
-import { rateLimit, ipDaRequisicao } from '@/lib/rate-limit'
+import { ipDaRequisicao } from '@/lib/rate-limit'
 import { cookies } from 'next/headers'
 import { lerCookieClube } from '@/lib/clube-sessao'
+import { lerSegredos } from '@/lib/segredos'
+import { rateLimitDistribuido } from '@/lib/rate-limit-db'
 
 /* Cria um checkout do Mercado Pago pra uma peça do clube.
    Retorna a URL (init_point) pra redirecionar o cliente. O pagamento é
@@ -12,7 +14,7 @@ type ItemCarrinho = { estoqueId: string; tamanho?: string | null }
 
 export async function POST(request: NextRequest) {
   /* Rota pública: limita criação de checkout por IP pra evitar flood. */
-  if (!rateLimit(`clube-comprar:${ipDaRequisicao(request)}`, 20, 60_000)) {
+  if (!(await rateLimitDistribuido(`clube-comprar:${ipDaRequisicao(request)}`, 20, 60))) {
     return NextResponse.json({ ok: false, erro: 'Muitas tentativas. Aguarde um instante.' }, { status: 429 })
   }
 
@@ -33,12 +35,13 @@ export async function POST(request: NextRequest) {
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
 
   const { data: loja } = await admin.from('loja_config')
-    .select('user_id, nome_loja, clube_ativo, mp_access_token').eq('clube_slug', slug).maybeSingle()
+    .select('user_id, nome_loja, clube_ativo').eq('clube_slug', slug).maybeSingle()
   if (!loja || !loja.clube_ativo) return NextResponse.json({ ok: false, erro: 'Clube indisponível.' })
   const { data: membro } = await admin.from('clube_membros')
     .select('id').eq('user_id', loja.user_id).ilike('email', email).maybeSingle()
   if (!membro) return NextResponse.json({ ok: false, erro: 'Entre no clube pra comprar.' }, { status: 401 })
-  if (!loja.mp_access_token) return NextResponse.json({ ok: false, erro: 'Pagamento online não configurado.' })
+  const segredos = await lerSegredos(admin, loja.user_id)
+  if (!segredos.mp_access_token) return NextResponse.json({ ok: false, erro: 'Pagamento online não configurado.' })
 
   // valida cada item e monta os itens do MP + do pedido
   const mpItems: { title: string; quantity: number; unit_price: number; currency_id: string }[] = []
@@ -80,7 +83,7 @@ export async function POST(request: NextRequest) {
   try {
     const res = await fetch('https://api.mercadopago.com/checkout/preferences', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loja.mp_access_token}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${segredos.mp_access_token}` },
       body: JSON.stringify({
         items: mpItems,
         external_reference: pedido.id,

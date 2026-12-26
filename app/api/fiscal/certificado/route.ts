@@ -3,6 +3,8 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import { lerCertificadosP12, type CertInfo } from '@/lib/fiscal/cert-info'
 import { logErro } from '@/lib/log-erro'
+import { getTenantContext } from '@/lib/tenant'
+import { lerSegredos } from '@/lib/segredos'
 
 /* Mostra a validade REAL do certificado que está salvo no Terny — ajuda a
    entender o erro "prazo de validade vencido": se o arquivo subido é o
@@ -12,16 +14,18 @@ export async function GET() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
   const { data: cfg } = await admin
     .from('loja_config')
-    .select('fiscal_cert_path, fiscal_cert_senha')
-    .eq('user_id', user.id)
+    .select('fiscal_cert_path')
+    .eq('user_id', tenantId)
     .maybeSingle()
 
   if (!cfg?.fiscal_cert_path) return NextResponse.json({ ok: false, erro: 'Nenhum certificado enviado ainda.' })
-  if (!cfg.fiscal_cert_senha) return NextResponse.json({ ok: false, erro: 'Falta a senha do certificado.' })
+  const segredos = await lerSegredos(admin, tenantId)
+  if (!segredos.fiscal_cert_senha) return NextResponse.json({ ok: false, erro: 'Falta a senha do certificado.' })
 
   /* Quando o arquivo foi enviado pro Terny (pista forte se é o antigo) */
   let enviado_em: string | null = null
@@ -44,7 +48,7 @@ export async function GET() {
   }
 
   try {
-    const certs = lerCertificadosP12(base64, String(cfg.fiscal_cert_senha))
+    const certs = lerCertificadosP12(base64, String(segredos.fiscal_cert_senha))
     const daLoja = certs.filter(c => !c.eh_autoridade)
     const principal = (daLoja.length ? daLoja : certs)
       .slice()
@@ -71,7 +75,7 @@ export async function GET() {
       })),
     })
   } catch (err) {
-    await logErro('fiscal/certificado', err, undefined, user.id)
+    await logErro('fiscal/certificado', err, undefined, tenantId)
     return NextResponse.json({
       ok: false,
       erro: 'Não consegui abrir o certificado — senha errada ou arquivo inválido.',

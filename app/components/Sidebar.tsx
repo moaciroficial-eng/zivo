@@ -173,6 +173,15 @@ const NAV = [
         ),
       },
       {
+        href: '/configuracoes/equipe',
+        label: 'Equipe',
+        icon: (
+          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+          </svg>
+        ),
+      },
+      {
         href: '/whatsapp',
         label: 'WhatsApp',
         icon: (
@@ -258,13 +267,13 @@ export default function Sidebar({ open, onClose }: { open: boolean; onClose: () 
       const { data: rows } = await supabase
         .from('whatsapp_contatos')
         .select('nao_lidas')
-        .eq('user_id', data.user.id)
+        
       const total = (rows ?? []).reduce((s, r) => s + ((r.nao_lidas as number) ?? 0), 0)
       setWaNaoLidas(total)
       /* Realtime para atualizar badge */
       supabase.channel('sidebar-wa')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'whatsapp_contatos' }, async () => {
-          const { data: fresh } = await supabase.from('whatsapp_contatos').select('nao_lidas').eq('user_id', data.user!.id)
+          const { data: fresh } = await supabase.from('whatsapp_contatos').select('nao_lidas')
           setWaNaoLidas((fresh ?? []).reduce((s, r) => s + ((r.nao_lidas as number) ?? 0), 0))
         })
         .subscribe()

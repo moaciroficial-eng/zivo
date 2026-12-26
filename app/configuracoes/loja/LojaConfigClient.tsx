@@ -83,7 +83,7 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
   const porteiroDisponivel = config?.porteiro_disponivel ?? true
 
   // Conexão WhatsApp (Meta Cloud API)
-  const [usaMeta, setUsaMeta]           = useState(config?.whatsapp_provider === 'meta')
+  const [usaMeta, setUsaMeta]           = useState(true)  // WhatsApp é só Meta oficial (Z-API removido)
   const [metaPhoneId, setMetaPhoneId]   = useState(config?.meta_phone_number_id ?? '')
   const [metaWabaId, setMetaWabaId]     = useState(config?.meta_waba_id ?? '')
   /* Token salvo nunca vem pra tela: campo começa vazio e vazio/máscara
@@ -117,14 +117,9 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
         vende_tenis: vendeTenis,
         vende_feminino: vendeFeminino,
         anotacoes_dono: anotacoes.trim() || null,
-        whatsapp_provider: usaMeta ? 'meta' : 'zapi',
-        meta_phone_number_id: usaMeta ? (metaPhoneId.trim() || null) : null,
-        meta_waba_id: usaMeta ? (metaWabaId.trim() || null) : null,
-        /* Só grava token se digitou um novo. Vazio/máscara preserva o
-           salvo; trocar de provedor também não apaga a credencial. */
-        ...(usaMeta && metaToken.trim() && !metaToken.trim().startsWith('••••')
-          ? { meta_access_token: metaToken.trim() }
-          : {}),
+        whatsapp_provider: 'meta',
+        meta_phone_number_id: metaPhoneId.trim() || null,
+        meta_waba_id: metaWabaId.trim() || null,
     }
     let { error } = await supabase.from('loja_config').upsert({
       ...dadosBase,
@@ -137,6 +132,16 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
     if (error && /pix_/.test(error.message)) {
       pixNaoSalvou = true
       ;({ error } = await supabase.from('loja_config').upsert(dadosBase, { onConflict: 'user_id' }))
+    }
+    /* Token Meta vai pra loja_segredos via servidor (S-08) — nunca
+       direto do navegador pra loja_config. Vazio/máscara preserva. */
+    if (!error && metaToken.trim() && !metaToken.trim().startsWith('••••')) {
+      const r = await fetch('/api/configuracoes/segredos', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ campo: 'meta_access_token', valor: metaToken.trim() }),
+      }).then(x => x.json()).catch(() => ({ ok: false }))
+      if (!r.ok) { setSaving(false); showToast('Configurações salvas, mas o token não gravou. Tente salvar de novo.', false); return }
+      setMetaToken('')
     }
     setSaving(false)
     if (error) showToast('Erro ao salvar: ' + error.message, false)
@@ -435,13 +440,6 @@ export default function LojaConfigClient({ user, config }: { user: { id: string;
             <span className="text-xs text-zinc-600">ou conectar manualmente</span>
             <div className="flex-1 h-px bg-zinc-800" />
           </div>
-
-          <Toggle
-            checked={usaMeta}
-            onChange={setUsaMeta}
-            label="Usar WhatsApp oficial da Meta"
-            desc="Conecta o número desta loja à API oficial (Cloud API)"
-          />
 
           {usaMeta && (
             <div className="space-y-4 pt-1">

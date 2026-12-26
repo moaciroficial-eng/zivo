@@ -48,7 +48,7 @@ export default function SignupPage() {
               <label htmlFor="password" className="text-sm font-medium text-zinc-300">Senha</label>
               <input
                 id="password" name="password" type="password" autoComplete="new-password" required
-                placeholder="Mínimo 6 caracteres"
+                placeholder="Mínimo 8 caracteres"
                 className="bg-zinc-800 border border-zinc-700 text-white placeholder-zinc-500 rounded-lg px-4 py-2.5 text-sm outline-none transition focus:border-[#C79A54] focus:ring-2 focus:ring-[#C79A54]/20"
               />
             </div>

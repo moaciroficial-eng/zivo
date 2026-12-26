@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import CalendarioClient from './CalendarioClient'
+import { getTenantContext } from '@/lib/tenant'
 
 export const metadata: Metadata = { title: 'Calendário — Terny' }
 
@@ -9,6 +10,7 @@ export default async function CalendarioPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const [{ data: eventos }, { data: clientes }] = await Promise.all([
     supabase.from('eventos').select('*').order('data'),
@@ -17,7 +19,7 @@ export default async function CalendarioPage() {
 
   return (
     <CalendarioClient
-      user={{ id: user.id, email: user.email ?? '' }}
+      user={{ id: tenantId, email: user.email ?? '' }}
       initialEventos={eventos ?? []}
       clientes={clientes ?? []}
     />

@@ -1,6 +1,7 @@
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { logErro } from '@/lib/log-erro'
+import { lerSegredos } from '@/lib/segredos'
 
 /* Webhook do Mercado Pago: quando um pagamento é aprovado, marca o pedido
    como pago, BAIXA o estoque no tamanho certo e registra a venda no Terny.
@@ -24,12 +25,14 @@ export async function POST(request: NextRequest) {
   if (!paymentId) return NextResponse.json({ ok: true })
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  const { data: loja } = await admin.from('loja_config').select('user_id, mp_access_token').eq('clube_slug', slug).maybeSingle()
-  if (!loja?.mp_access_token) return NextResponse.json({ ok: true })
+  const { data: loja } = await admin.from('loja_config').select('user_id').eq('clube_slug', slug).maybeSingle()
+  if (!loja) return NextResponse.json({ ok: true })
+  const segredos = await lerSegredos(admin, loja.user_id)
+  if (!segredos.mp_access_token) return NextResponse.json({ ok: true })
 
   try {
     const res = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
-      headers: { Authorization: `Bearer ${loja.mp_access_token}` }, cache: 'no-store',
+      headers: { Authorization: `Bearer ${segredos.mp_access_token}` }, cache: 'no-store',
     })
     const pay = await res.json().catch(() => ({}))
     if (!res.ok) return NextResponse.json({ ok: true })
