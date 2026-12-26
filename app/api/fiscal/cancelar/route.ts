@@ -3,6 +3,7 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { cancelarNfce, ambienteDaLoja } from '@/lib/fiscal/focus'
 import { logErro } from '@/lib/log-erro'
+import { getTenantContext } from '@/lib/tenant'
 
 export const maxDuration = 60
 
@@ -12,6 +13,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   let vendaId: string | undefined
   let justificativa: string | undefined
@@ -23,7 +25,7 @@ export async function POST(request: NextRequest) {
     : 'Cancelamento solicitado pelo emitente da nota.'
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  const { data: cfg } = await admin.from('loja_config').select('fiscal_ambiente').eq('user_id', user.id).maybeSingle()
+  const { data: cfg } = await admin.from('loja_config').select('fiscal_ambiente').eq('user_id', tenantId).maybeSingle()
   const amb = ambienteDaLoja(cfg?.fiscal_ambiente)
   const ref = `venda-${vendaId}`
 
@@ -35,7 +37,7 @@ export async function POST(request: NextRequest) {
     if (cancelado) {
       await admin.from('notas_fiscais')
         .update({ status: 'cancelado', mensagem: d?.mensagem_sefaz ?? 'Cancelado', atualizado_em: new Date().toISOString() })
-        .eq('user_id', user.id).eq('ref', ref)
+        .eq('user_id', tenantId).eq('ref', ref)
       return NextResponse.json({ ok: true, status: 'cancelado' })
     }
 
@@ -44,7 +46,7 @@ export async function POST(request: NextRequest) {
       mensagem: d?.mensagem_sefaz ?? d?.mensagem ?? (d?.erros ? JSON.stringify(d.erros) : 'Não foi possível cancelar (verifique se ainda está dentro do prazo).'),
     })
   } catch (err) {
-    await logErro('fiscal/cancelar', err, { vendaId }, user.id)
+    await logErro('fiscal/cancelar', err, { vendaId }, tenantId)
     return NextResponse.json({ ok: false, erro: err instanceof Error ? err.message : 'falha' }, { status: 500 })
   }
 }

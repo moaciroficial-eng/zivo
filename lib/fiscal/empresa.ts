@@ -1,4 +1,5 @@
 import { focusRequest, ambienteDaLoja } from '@/lib/fiscal/focus'
+import { lerSegredos } from '@/lib/segredos'
 
 /* ══════════════════════════════════════════════════════════════
    REGISTRAR EMPRESA NA FOCUS — cadastra a loja (CNPJ + certificado +
@@ -12,12 +13,13 @@ import { focusRequest, ambienteDaLoja } from '@/lib/fiscal/focus'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function registrarEmpresaFocus(admin: any, userId: string): Promise<{ ok: boolean; status: number; data: unknown }> {
   const { data: cfg } = await admin.from('loja_config')
-    .select('nome_loja, fiscal_ambiente, fiscal_cnpj, fiscal_razao_social, fiscal_ie, fiscal_regime, fiscal_csc, fiscal_csc_id, fiscal_cep, fiscal_logradouro, fiscal_numero, fiscal_bairro, fiscal_municipio, fiscal_uf, fiscal_cod_municipio, fiscal_cert_path, fiscal_cert_senha, owner_phone')
+    .select('nome_loja, fiscal_ambiente, fiscal_cnpj, fiscal_razao_social, fiscal_ie, fiscal_regime, fiscal_csc_id, fiscal_cep, fiscal_logradouro, fiscal_numero, fiscal_bairro, fiscal_municipio, fiscal_uf, fiscal_cod_municipio, fiscal_cert_path, owner_phone')
     .eq('user_id', userId).maybeSingle()
 
   if (!cfg?.fiscal_cnpj) return { ok: false, status: 0, data: { erro: 'Falta o CNPJ na configuração fiscal.' } }
   if (!cfg.fiscal_cert_path) return { ok: false, status: 0, data: { erro: 'Falta subir o certificado A1 (.pfx).' } }
-  if (!cfg.fiscal_cert_senha) return { ok: false, status: 0, data: { erro: 'Falta a senha do certificado.' } }
+  const segredos = await lerSegredos(admin, userId)
+  if (!segredos.fiscal_cert_senha) return { ok: false, status: 0, data: { erro: 'Falta a senha do certificado.' } }
 
   /* Baixa o certificado do bucket privado e converte pra base64 */
   const { data: file, error: dlErr } = await admin.storage.from('certificados').download(cfg.fiscal_cert_path)
@@ -26,8 +28,8 @@ export async function registrarEmpresaFocus(admin: any, userId: string): Promise
 
   const amb = ambienteDaLoja(cfg.fiscal_ambiente)
   const cscFields = amb === 'producao'
-    ? { csc_nfce_producao: cfg.fiscal_csc, id_token_nfce_producao: cfg.fiscal_csc_id }
-    : { csc_nfce_homologacao: cfg.fiscal_csc, id_token_nfce_homologacao: cfg.fiscal_csc_id }
+    ? { csc_nfce_producao: segredos.fiscal_csc, id_token_nfce_producao: cfg.fiscal_csc_id }
+    : { csc_nfce_homologacao: segredos.fiscal_csc, id_token_nfce_homologacao: cfg.fiscal_csc_id }
 
   /* Série dedicada ao Terny, pra não colidir com o sistema antigo da loja
      (que normalmente emite na série 1). Produção: série 2. Homologação:
@@ -53,7 +55,7 @@ export async function registrarEmpresaFocus(admin: any, userId: string): Promise
     telefone: String(cfg.owner_phone ?? '').replace(/\D/g, '') || undefined,
     habilita_nfce: true,
     arquivo_certificado_base64: base64,
-    senha_certificado: cfg.fiscal_cert_senha,
+    senha_certificado: segredos.fiscal_cert_senha,
     ...cscFields,
     ...serieFields,
   }

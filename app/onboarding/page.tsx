@@ -2,13 +2,11 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { createClient } from '@/lib/supabase/client'
 
-const STEPS = ['Sua loja', 'Endereço', 'Horário'] as const
+const STEPS = ['Sua loja', 'Endereço', 'Horário', 'WhatsApp'] as const
 
 export default function OnboardingPage() {
   const router = useRouter()
-  const supabase = createClient()
 
   const [step, setStep]         = useState(0)
   const [loading, setLoading]   = useState(false)
@@ -22,18 +20,16 @@ export default function OnboardingPage() {
   async function salvar() {
     setLoading(true); setError(null)
     try {
-      const { data: { user } } = await supabase.auth.getUser()
-      if (!user) { router.push('/'); return }
-
-      const { error } = await supabase.from('loja_config').upsert({
-        user_id:   user.id,
-        nome_loja: nomeLoja || undefined,
-        endereco:  [cidade, endereco].filter(Boolean).join(' — ') || undefined,
-        horario:   horario || undefined,
-      }, { onConflict: 'user_id' })
-
-      if (error) throw error
-      router.push('/dashboard')
+      const r = await fetch('/api/onboarding', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nomeLoja,
+          endereco: [cidade, endereco].filter(Boolean).join(' — '),
+          horario,
+        }),
+      }).then(x => x.json()).catch(() => ({ ok: false }))
+      if (!r.ok) throw new Error(r.erro ?? 'falha')
+      setStep(3)
     } catch {
       setError('Erro ao salvar. Tente novamente.')
     } finally {
@@ -55,7 +51,7 @@ export default function OnboardingPage() {
             </svg>
           </div>
           <h1 className="text-2xl font-bold text-white">Bem-vindo ao Terny!</h1>
-          <p className="text-sm text-zinc-400 mt-1">Configure sua loja em 3 passos rápidos</p>
+          <p className="text-sm text-zinc-400 mt-1">Configure sua loja em 4 passos rápidos</p>
         </div>
 
         {/* Progress */}
@@ -141,9 +137,38 @@ export default function OnboardingPage() {
                   ← Voltar
                 </button>
                 <button onClick={salvar} disabled={loading} className="flex-1 bg-gradient-to-r from-[#C79A54] to-[#A67C3D] hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed text-[#16151A] font-semibold rounded-lg py-2.5 text-sm transition cursor-pointer">
-                  {loading ? 'Salvando...' : 'Entrar no Terny →'}
+                  {loading ? 'Salvando...' : 'Continuar →'}
                 </button>
               </div>
+            </div>
+          )}
+          {step === 3 && (
+            <div className="flex flex-col gap-5">
+              <div>
+                <h2 className="font-semibold text-white mb-1">Conecte o WhatsApp da loja</h2>
+                <p className="text-sm text-zinc-500">
+                  É o canal de venda do Terny (API oficial da Meta). Você conecta em
+                  Configurações → Loja, com o número da loja. Seu teste grátis de 14 dias já está valendo.
+                </p>
+              </div>
+              <button
+                onClick={() => router.push('/configuracoes/loja')}
+                className="w-full bg-gradient-to-r from-[#C79A54] to-[#A67C3D] hover:opacity-90 text-[#16151A] font-semibold rounded-lg py-2.5 text-sm transition cursor-pointer"
+              >
+                Conectar WhatsApp →
+              </button>
+              <button
+                onClick={() => router.push('/configuracoes/equipe')}
+                className="w-full py-2.5 text-sm text-zinc-300 border border-zinc-700 hover:border-zinc-600 rounded-lg transition cursor-pointer"
+              >
+                Convidar funcionário
+              </button>
+              <button
+                onClick={() => router.push('/dashboard')}
+                className="w-full py-2.5 text-sm text-zinc-500 hover:text-zinc-300 transition cursor-pointer"
+              >
+                Fazer depois — entrar no Terny
+              </button>
             </div>
           )}
         </div>

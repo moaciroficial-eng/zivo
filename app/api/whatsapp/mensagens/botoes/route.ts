@@ -3,6 +3,7 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { sendWhatsAppButtons, sendWhatsAppList } from '@/lib/whatsapp'
 import { getLoja } from '@/lib/loja'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Envio MANUAL de botões/lista pelo dono (item 4) -- diferente da qualificação
    automática, aqui não marca raw.origem (é o dono decidindo, não a IA). */
@@ -10,6 +11,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   let phone: string, contatoId: string | undefined, corpo: string, tipo: 'botoes' | 'lista', opcoes: string[]
   try {
@@ -53,21 +55,21 @@ export async function POST(request: NextRequest) {
      não dá pra registrar envio na conversa de outra loja. */
   if (contatoId) {
     const { data: contato } = await admin.from('whatsapp_contatos').select('id, phone')
-      .eq('id', contatoId).eq('user_id', user.id).maybeSingle()
+      .eq('id', contatoId).eq('user_id', tenantId).maybeSingle()
     if (!contato) return new NextResponse('Contato não encontrado.', { status: 404 })
     phone = contato.phone
   }
-  const loja = await getLoja(admin, user.id).catch(() => null)
+  const loja = await getLoja(admin, tenantId).catch(() => null)
 
   let messageId: string | undefined
   try {
     if (tipo === 'botoes') {
       ({ messageId } = await sendWhatsAppButtons({
-        phone, corpo, botoes: opcoes.map((titulo, i) => ({ id: `manual_${i}`, titulo })), creds: loja?.creds, userId: user.id,
+        phone, corpo, botoes: opcoes.map((titulo, i) => ({ id: `manual_${i}`, titulo })), creds: loja?.creds, userId: tenantId,
       }))
     } else {
       ({ messageId } = await sendWhatsAppList({
-        phone, corpo, textoBotao: 'Escolher', linhas: opcoes.map((titulo, i) => ({ id: `manual_${i}`, titulo })), creds: loja?.creds, userId: user.id,
+        phone, corpo, textoBotao: 'Escolher', linhas: opcoes.map((titulo, i) => ({ id: `manual_${i}`, titulo })), creds: loja?.creds, userId: tenantId,
       }))
     }
   } catch (err) {
@@ -79,13 +81,13 @@ export async function POST(request: NextRequest) {
     if (!cId) {
       const normalized = phone.replace(/\D/g, '')
       const number = normalized.startsWith('55') ? normalized : `55${normalized}`
-      const { data: c } = await admin.from('whatsapp_contatos').select('id').eq('user_id', user.id).eq('phone', number).maybeSingle()
+      const { data: c } = await admin.from('whatsapp_contatos').select('id').eq('user_id', tenantId).eq('phone', number).maybeSingle()
       cId = c?.id
     }
     if (cId) {
       const timestamp = new Date().toISOString()
       await admin.from('whatsapp_mensagens').insert({
-        user_id: user.id, contato_id: cId, message_id: messageId ?? null,
+        user_id: tenantId, contato_id: cId, message_id: messageId ?? null,
         direcao: 'enviada', tipo: 'texto', conteudo: corpo, status: 'enviada', timestamp,
         raw: { interativo: { tipo, opcoes } },
       })

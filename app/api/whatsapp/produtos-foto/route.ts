@@ -3,6 +3,7 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { clienteServeProduto } from '@/lib/tamanhos'
 import { casaProduto, pontuacaoProduto } from '@/lib/busca-produtos'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Lista produtos do estoque QUE TÊM FOTO na biblioteca, pra mandar no chat.
    Sabe o tamanho do cliente (via contato) e marca quais peças servem nele,
@@ -33,6 +34,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { contatoId, q } = await request.json() as { contatoId?: string; q?: string }
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
@@ -42,11 +44,11 @@ export async function POST(request: NextRequest) {
   let tamsCliente: (string | null)[] = []
   if (contatoId) {
     const { data: c } = await admin.from('whatsapp_contatos').select('cliente_id')
-      .eq('id', contatoId).eq('user_id', user.id).maybeSingle()
+      .eq('id', contatoId).eq('user_id', tenantId).maybeSingle()
     if (c?.cliente_id) {
       const { data: cli } = await admin.from('clientes')
         .select('tamanho_camiseta, tamanho_calca, tamanho_tenis')
-        .eq('id', c.cliente_id).eq('user_id', user.id).maybeSingle()
+        .eq('id', c.cliente_id).eq('user_id', tenantId).maybeSingle()
       if (cli) tamsCliente = [cli.tamanho_camiseta, cli.tamanho_calca, cli.tamanho_tenis]
     }
   }
@@ -54,13 +56,13 @@ export async function POST(request: NextRequest) {
   const [estoque, fotos, enviadas] = await Promise.all([
     buscarTudo((de, ate) => admin.from('estoque')
       .select('id, nome, marca, cor, categoria, preco_venda, preco_promocional, promocao_valida_until, tamanhos, genero, status')
-      .eq('user_id', user.id).not('status', 'eq', 'vendido').range(de, ate)),
+      .eq('user_id', tenantId).not('status', 'eq', 'vendido').range(de, ate)),
     buscarTudo((de, ate) => admin.from('biblioteca_fotos').select('url, estoque_ids')
-      .eq('user_id', user.id).range(de, ate)),
+      .eq('user_id', tenantId).range(de, ate)),
     // fotos JÁ ENVIADAS pra ESSE contato (pra não mandar de novo)
     contatoId
       ? buscarTudo((de, ate) => admin.from('whatsapp_mensagens').select('raw')
-          .eq('contato_id', contatoId).eq('user_id', user.id)
+          .eq('contato_id', contatoId).eq('user_id', tenantId)
           .eq('direcao', 'enviada').eq('tipo', 'imagem').range(de, ate))
       : Promise.resolve([] as { raw: unknown }[]),
   ])

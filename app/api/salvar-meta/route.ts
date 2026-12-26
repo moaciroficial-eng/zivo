@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
+import { getTenantContext } from '@/lib/tenant'
 
 export async function POST(request: NextRequest) {
   const supabase = createServerClient(
@@ -10,6 +11,7 @@ export async function POST(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const body = await request.json().catch(() => ({}))
   const { mes, valor_meta } = body as { mes?: string; valor_meta?: number }
@@ -20,19 +22,19 @@ export async function POST(request: NextRequest) {
 
   // Insert or update — avoids onConflict dependency
   const { data: existing } = await supabase
-    .from('metas').select('id').eq('user_id', user.id).eq('mes', mes).maybeSingle()
+    .from('metas').select('id').eq('user_id', tenantId).eq('mes', mes).maybeSingle()
 
   let data, error
   if (existing) {
     ;({ data, error } = await supabase
       .from('metas')
       .update({ valor_meta })
-      .eq('user_id', user.id).eq('mes', mes)
+      .eq('user_id', tenantId).eq('mes', mes)
       .select().single())
   } else {
     ;({ data, error } = await supabase
       .from('metas')
-      .insert({ user_id: user.id, mes, valor_meta })
+      .insert({ user_id: tenantId, mes, valor_meta })
       .select().single())
   }
 

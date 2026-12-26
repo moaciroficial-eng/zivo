@@ -2,6 +2,8 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
 import { clonarTemplates } from '@/lib/whatsapp-provision'
+import { getTenantContext } from '@/lib/tenant'
+import { lerSegredos } from '@/lib/segredos'
 
 /* Clona os templates já aprovados da WABA-fonte (env) pra WABA desta loja.
    Funciona sem Embedded Signup — basta a loja já ter WABA + token salvos
@@ -12,14 +14,15 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false, erro: 'Não autorizado' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
   const { data: cfg } = await admin.from('loja_config')
-    .select('meta_waba_id, meta_access_token')
-    .eq('user_id', user.id).maybeSingle()
+    .select('meta_waba_id')
+    .eq('user_id', tenantId).maybeSingle()
 
   const targetWabaId = cfg?.meta_waba_id
-  const targetToken = cfg?.meta_access_token
+  const targetToken = (await lerSegredos(admin, tenantId)).meta_access_token
   if (!targetWabaId || !targetToken) {
     return NextResponse.json({ ok: false, erro: 'Conecte o WhatsApp da loja primeiro (WABA ID + token).' })
   }

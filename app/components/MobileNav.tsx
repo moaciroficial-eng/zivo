@@ -73,7 +73,7 @@ export default function MobileNav() {
     const supabase = createClient()
     supabase.auth.getUser().then(async ({ data }) => {
       if (!data.user) return
-      const { data: rows } = await supabase.from('whatsapp_contatos').select('nao_lidas').eq('user_id', data.user.id)
+      const { data: rows } = await supabase.from('whatsapp_contatos').select('nao_lidas')
       setWaNaoLidas((rows ?? []).reduce((s, r) => s + ((r.nao_lidas as number) ?? 0), 0))
       supabase.channel('mobile-wa')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'whatsapp_contatos' }, async () => {

@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Detalhe + resultado de uma campanha (pro histórico tipo "conversa").
    Resultado HONESTO: cruza quem recebeu × quem RESPONDEU e quem COMPROU
@@ -12,17 +13,18 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
 
   const { data: campanha } = await admin.from('campanhas')
     .select('id, nome, objetivo, produto_marca, copy_whatsapp, status, created_at')
-    .eq('id', id).eq('user_id', user.id).maybeSingle()
+    .eq('id', id).eq('user_id', tenantId).maybeSingle()
   if (!campanha) return NextResponse.json({ ok: false }, { status: 404 })
 
   const { data: leads } = await admin.from('campanha_leads')
     .select('cliente_id, contato_id, phone, nome, status')
-    .eq('campanha_id', id).eq('user_id', user.id)
+    .eq('campanha_id', id).eq('user_id', tenantId)
 
   const listaLeads = (leads ?? []) as any[]
   const enviados = listaLeads.length
@@ -76,10 +78,11 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
   const { status } = await req.json()
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  await admin.from('campanhas').update({ status: status || 'salva' }).eq('id', id).eq('user_id', user.id)
+  await admin.from('campanhas').update({ status: status || 'salva' }).eq('id', id).eq('user_id', tenantId)
   return NextResponse.json({ ok: true })
 }
 
@@ -88,8 +91,9 @@ export async function DELETE(_req: NextRequest, ctx: { params: Promise<{ id: str
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  await admin.from('campanhas').delete().eq('id', id).eq('user_id', user.id)
+  await admin.from('campanhas').delete().eq('id', id).eq('user_id', tenantId)
   return NextResponse.json({ ok: true })
 }

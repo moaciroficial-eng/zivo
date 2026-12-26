@@ -2,6 +2,7 @@ import { createServerClient } from '@supabase/ssr'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { getTenantContext } from '@/lib/tenant'
 
 const anthropic = new Anthropic()
 
@@ -63,6 +64,7 @@ export async function POST(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const body = await request.json().catch(() => ({}))
   const { modo, marca, marcas, periodo, meta_faturamento } = body as {
@@ -86,24 +88,24 @@ export async function POST(request: NextRequest) {
   const [{ data: vendas }, { data: estoque }, { data: clientes }, { data: insights }, { data: estoqueAll }] = await Promise.all([
     admin.from('vendas')
       .select('id, valor, data_venda, produtos')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .gte('data_venda', sinceStr)
       .order('data_venda'),
     admin.from('estoque')
       .select('id, nome, marca, preco_venda, preco_custo, status, tamanhos')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .neq('status', 'vendido'),
     admin.from('clientes')
       .select('id, tamanho_camiseta, tamanho_calca, tamanho_tenis')
-      .eq('user_id', user.id),
+      .eq('user_id', tenantId),
     admin.from('contato_insights')
       .select('tamanhos')
-      .eq('user_id', user.id),
+      .eq('user_id', tenantId),
     /* TODOS os itens (inclusive vendidos) só pra mapear estoque_id → marca
        das vendas — senão produto vendido não casa com nenhuma marca. */
     admin.from('estoque')
       .select('id, marca')
-      .eq('user_id', user.id),
+      .eq('user_id', tenantId),
   ])
 
   /* Mapa estoque_id → marca (inclui vendidos) */

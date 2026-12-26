@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Resultado de um disparo: quantos enviados/entregues/lidos/falharam, e a
    lista individual (com o motivo de quem falhou e o contato pra abrir a
@@ -10,12 +11,13 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false, erro: 'Não autorizado' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
 
   const { data: disparo } = await admin.from('disparo_templates')
     .select('id, template_name, status, total_destinatarios, created_at')
-    .eq('id', id).eq('user_id', user.id).maybeSingle()
+    .eq('id', id).eq('user_id', tenantId).maybeSingle()
   if (!disparo) return NextResponse.json({ ok: false, erro: 'Disparo não encontrado.' }, { status: 404 })
 
   const { data: envios } = await admin.from('disparo_template_envios')

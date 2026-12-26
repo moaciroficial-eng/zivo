@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
+import { getTenantContext } from '@/lib/tenant'
 
 // Normaliza nome para comparação: minúsculo, sem acento, só alfanumérico
 function normalize(s: string) {
@@ -29,6 +30,7 @@ export async function POST(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const body = await request.json().catch(() => ({}))
   const { mes, data_venda, produtos_vendidos } = body as {
@@ -44,7 +46,7 @@ export async function POST(request: NextRequest) {
   const { data: metaRow } = await supabase
     .from('metas')
     .select('id, plano')
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .eq('mes', mes)
     .maybeSingle()
 
@@ -77,7 +79,7 @@ export async function POST(request: NextRequest) {
     .from('metas')
     .update({ plano })
     .eq('id', metaRow.id)
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
 
   return NextResponse.json({ updated: true })
 }

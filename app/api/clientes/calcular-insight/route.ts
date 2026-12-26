@@ -1,6 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 export async function POST(request: NextRequest) {
   const supabase = createServerClient(
@@ -10,6 +11,7 @@ export async function POST(request: NextRequest) {
   )
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { clienteId } = await request.json()
   if (!clienteId) return NextResponse.json({ error: 'clienteId obrigatório' }, { status: 400 })
@@ -24,12 +26,12 @@ export async function POST(request: NextRequest) {
   const [{ data: vendas }, { data: cliente }] = await Promise.all([
     admin.from('vendas')
       .select('id,valor,data_venda,presente,produtos')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .eq('cliente_id', clienteId)
       .order('data_venda', { ascending: true }),
     admin.from('clientes')
       .select('id,nome,tamanho_camiseta,tamanho_calca,tamanho_tenis')
-      .eq('id', clienteId).eq('user_id', user.id)
+      .eq('id', clienteId).eq('user_id', tenantId)
       .single(),
   ])
 
@@ -105,7 +107,7 @@ export async function POST(request: NextRequest) {
   if (cliente.tamanho_tenis) tamanhos.push(`Tênis: ${cliente.tamanho_tenis}`)
 
   const insight = {
-    user_id: user.id,
+    user_id: tenantId,
     cliente_id: clienteId,
     classificacao,
     tendencia,

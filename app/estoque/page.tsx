@@ -3,6 +3,7 @@ import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import { getModo } from '@/lib/modo'
 import EstoqueClient from './EstoqueClient'
+import { getTenantContext } from '@/lib/tenant'
 
 export const metadata: Metadata = { title: 'Estoque — Terny' }
 
@@ -10,6 +11,7 @@ export default async function EstoquePage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const [{ data: produtos }, { data: fotos }] = await Promise.all([
     supabase.from('estoque').select('*').order('nome'),
@@ -28,7 +30,7 @@ export default async function EstoquePage() {
 
   return (
     <EstoqueClient
-      user={{ id: user.id, email: user.email ?? '' }}
+      user={{ id: tenantId, email: user.email ?? '' }}
       initialProdutos={produtos ?? []}
       fotoMap={fotoMap}
       modo={modo}

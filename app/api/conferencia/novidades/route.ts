@@ -2,6 +2,7 @@ import { createClient as createAdmin } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
 import { clienteServeProduto } from '@/lib/tamanhos'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Pós-conferência: "chegou marca X → quais clientes avisar".
    Agrupa os produtos recebidos por marca e, pra cada marca, lista os clientes
@@ -26,6 +27,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { grupoId, incluirVazias } = await request.json() as { grupoId: string; incluirVazias?: boolean }
   if (!grupoId) return NextResponse.json({ ok: false, erro: 'grupoId ausente' }, { status: 400 })
@@ -35,7 +37,7 @@ export async function POST(request: NextRequest) {
   /* 1. Produtos recebidos nesta nota, agrupados por marca */
   const { data: recebidos } = await admin.from('estoque')
     .select('id, nome, marca, tamanhos, preco_venda, genero')
-    .eq('nfe_grupo_id', grupoId).eq('user_id', user.id)
+    .eq('nfe_grupo_id', grupoId).eq('user_id', tenantId)
 
   type MarcaGrupo = {
     marca: string; qtdPecas: number; produtos: string[]
@@ -59,10 +61,10 @@ export async function POST(request: NextRequest) {
   const [{ data: clientes }, { data: vendas }, { data: insights }, { data: estoqueAll }] = await Promise.all([
     admin.from('clientes')
       .select('id, nome, telefone, genero, tamanho_camiseta, tamanho_calca, tamanho_tenis')
-      .eq('user_id', user.id),
-    admin.from('vendas').select('cliente_id, produtos').eq('user_id', user.id),
-    admin.from('contato_insights').select('cliente_id, marcas_favoritas').eq('user_id', user.id),
-    admin.from('estoque').select('id, marca').eq('user_id', user.id),
+      .eq('user_id', tenantId),
+    admin.from('vendas').select('cliente_id, produtos').eq('user_id', tenantId),
+    admin.from('contato_insights').select('cliente_id, marcas_favoritas').eq('user_id', tenantId),
+    admin.from('estoque').select('id, marca').eq('user_id', tenantId),
   ])
 
   const estoqueMarca = new Map<string, string>()

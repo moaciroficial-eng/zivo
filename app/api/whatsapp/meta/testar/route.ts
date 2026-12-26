@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
+import { getTenantContext } from '@/lib/tenant'
+import { lerSegredos } from '@/lib/segredos'
+import { adminClient } from '@/lib/supabase/admin'
 
 /* Valida as credenciais da Meta Cloud API consultando o Graph:
    GET /{phone_number_id}?fields=verified_name,display_phone_number
@@ -16,6 +19,7 @@ export async function POST(request: NextRequest) {
   )
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false, erro: 'Não autorizado' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const body = await request.json() as {
     phoneNumberId?: string; accessToken?: string
@@ -28,11 +32,11 @@ export async function POST(request: NextRequest) {
   if (!accessToken || !phoneNumberId) {
     const { data: cfg } = await supabase
       .from('loja_config')
-      .select('meta_phone_number_id, meta_access_token')
-      .eq('user_id', user.id)
+      .select('meta_phone_number_id')
+      .eq('user_id', tenantId)
       .maybeSingle()
     if (!phoneNumberId) phoneNumberId = cfg?.meta_phone_number_id?.trim() ?? ''
-    if (!accessToken) accessToken = cfg?.meta_access_token?.trim() ?? ''
+    if (!accessToken) accessToken = (await lerSegredos(adminClient(), tenantId)).meta_access_token?.trim() ?? ''
   }
   if (!phoneNumberId || !accessToken) {
     return NextResponse.json({ ok: false, erro: 'Preencha o Phone Number ID e o token.' })

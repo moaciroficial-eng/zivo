@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { autorizadoPorSegredo, segredoConfere } from '../lib/seguranca.ts'
 
 /* Regressão do isolamento entre lojas (item 2 da fila de abertura).
@@ -22,7 +22,7 @@ const ROTAS_INTERNAS = [
   'app/api/cron/inteligencia/route.ts',
   'app/api/cron/inteligencia-v2/route.ts',
   'app/api/cron/mensagens-agendadas/route.ts',
-  'app/api/whatsapp/debug/route.ts',
+  'app/api/cron/billing-dunning/route.ts',
 ]
 
 test('rota interna/cron: segredo ausente no servidor fecha a porta (fail-closed)', () => {
@@ -36,28 +36,34 @@ test('rota interna/cron: segredo ausente no servidor fecha a porta (fail-closed)
   }
 })
 
-test('webhooks: Z-API e Meta recusam sem segredo configurado', () => {
-  const zapi = ler('app/api/whatsapp/webhook/route.ts')
-  assert.ok(zapi.includes('segredoConfere'), 'webhook Z-API sem conferência de token')
-  assert.ok(!zapi.includes('tokenEsperado &&'), 'webhook Z-API voltou a ser fail-open')
+test('webhook Meta recusa sem segredo; rotas legadas Z-API/Evolution não existem', () => {
   const meta = ler('app/api/whatsapp/meta/route.ts')
   assert.ok(meta.includes('if (!appSecret) return false'), 'webhook Meta voltou a aceitar sem segredo')
+  // WhatsApp é só Cloud API oficial (Moacir, 2026-12-26): legado removido.
+  for (const rota of [
+    'app/api/whatsapp/webhook/route.ts', 'app/api/whatsapp/status/route.ts',
+    'app/api/whatsapp/foto/route.ts', 'app/api/whatsapp/reconnect/route.ts',
+    'app/api/whatsapp/debug/route.ts',
+  ]) {
+    assert.equal(existsSync(new URL(`../${rota}`, import.meta.url)), false, `${rota} legada voltou`)
+  }
 })
 
 test('IDOR: rota logada que recebe id filtra pela loja do usuário', () => {
   const casos: [string, string][] = [
-    ['app/api/agentes/enviar-sugestao/route.ts', ".eq('id', contatoId).eq('user_id', user.id)"],
-    ['app/api/agentes/enviar-sugestao/route.ts', ".eq('id', logId).eq('user_id', user.id)"],
-    ['app/api/clientes/calcular-insight/route.ts', ".eq('id', clienteId).eq('user_id', user.id)"],
-    ['app/api/pos-venda/route.ts', ".eq('id', clienteId).eq('user_id', user.id)"],
-    ['app/api/whatsapp/produtos-foto/route.ts', ".eq('id', contatoId).eq('user_id', user.id)"],
-    ['app/api/whatsapp/marcar-lida/route.ts', ".eq('contato_id', contatoId).eq('user_id', user.id)"],
-    ['app/api/whatsapp/foto/route.ts', ".eq('id', contatoId).eq('user_id', user.id)"],
+    ['app/api/agentes/enviar-sugestao/route.ts', ".eq('id', contatoId).eq('user_id', tenantId)"],
+    ['app/api/agentes/enviar-sugestao/route.ts', ".eq('id', logId).eq('user_id', tenantId)"],
+    ['app/api/clientes/calcular-insight/route.ts', ".eq('id', clienteId).eq('user_id', tenantId)"],
+    ['app/api/pos-venda/route.ts', ".eq('id', clienteId).eq('user_id', tenantId)"],
+    ['app/api/whatsapp/produtos-foto/route.ts', ".eq('id', contatoId).eq('user_id', tenantId)"],
+    ['app/api/whatsapp/marcar-lida/route.ts', ".eq('contato_id', contatoId).eq('user_id', tenantId)"],
+    ['app/api/whatsapp/apagar-conversa/route.ts', ".eq('id', contatoId).eq('user_id', tenantId)"],
+    ['app/api/whatsapp/ofertas/historico/route.ts', ".eq('contato_id', contatoId).eq('user_id', tenantId)"],
   ]
   for (const [rota, trecho] of casos) {
     assert.ok(ler(rota).includes(trecho), `${rota} sem filtro de loja: ${trecho}`)
   }
-  assert.ok(ler('app/api/whatsapp/foto/route.ts').includes('auth.getUser()'), 'foto sem login')
+  assert.ok(ler('app/api/whatsapp/midia/[...path]/route.ts').includes('midiaPertenceAoTenant'), 'midia privada sem trava de tenant')
 })
 
 test('storage biblioteca: escrita só na pasta da própria loja', () => {

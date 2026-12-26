@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createServerClient } from '@supabase/ssr'
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
+import { getTenantContext } from '@/lib/tenant'
 
 const anthropic = new Anthropic()
 
@@ -22,6 +23,7 @@ export async function POST(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const { image, mediaType } = await request.json()
 
@@ -94,7 +96,7 @@ Regras para "codigo_produto" (código de referência / SKU):
       const { data: marca } = await supabase
         .from('marcas')
         .select('markup')
-        .eq('user_id', user.id)
+        .eq('user_id', tenantId)
         .ilike('nome', data.marca)
         .maybeSingle()
 

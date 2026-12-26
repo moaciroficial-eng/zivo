@@ -5,6 +5,7 @@ import { getLoja } from '@/lib/loja'
 import { capitalizarPrimeiroNome, normalizarTelefoneBR } from '@/lib/whatsapp'
 import { consultarStatusTemplates } from '@/lib/whatsapp-provision'
 import { enviarTemplateDisparo } from '@/lib/campanhas/disparo-template'
+import { getTenantContext } from '@/lib/tenant'
 
 /* Envia UM template aprovado pra UM contato da conversa aberta.
    Antes template só saía pela tela de disparo em massa (público por
@@ -20,6 +21,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ ok: false, erro: 'Não autorizado' }, { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const body = await request.json().catch(() => ({})) as {
     contatoId?: string
@@ -34,7 +36,7 @@ export async function POST(request: NextRequest) {
 
   const { data: contato } = await admin.from('whatsapp_contatos')
     .select('id, phone, nome, cliente_id, nao_receber')
-    .eq('id', body.contatoId).eq('user_id', user.id).maybeSingle()
+    .eq('id', body.contatoId).eq('user_id', tenantId).maybeSingle()
   if (!contato) return NextResponse.json({ ok: false, erro: 'Contato não encontrado nesta loja.' }, { status: 404 })
   if (contato.nao_receber) {
     return NextResponse.json({ ok: false, erro: 'Esse contato pediu pra não receber mensagens.' }, { status: 409 })
@@ -80,9 +82,9 @@ export async function POST(request: NextRequest) {
     variaveis = [capitalizarPrimeiroNome(contato.nome, 'você'), ...extras]
   }
 
-  const loja = await getLoja(admin, user.id).catch(() => null)
+  const loja = await getLoja(admin, tenantId).catch(() => null)
   const r = await enviarTemplateDisparo(admin, {
-    userId: user.id,
+    userId: tenantId,
     phone,
     contatoId: contato.id,
     clienteId: contato.cliente_id ?? null,

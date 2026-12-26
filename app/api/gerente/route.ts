@@ -9,6 +9,8 @@ import { normalizarTelefoneBR } from '@/lib/whatsapp'
 import { previewLembrete, enviarLembretes } from '@/lib/agentes/lembrete'
 import { FERRAMENTAS_CONSULTA, executarConsulta } from '@/lib/agentes/consultas'
 import { executarTurnoTarefa } from '@/lib/agentes/tarefa-executor'
+import { getTenantContext } from '@/lib/tenant'
+import { bloqueioIA } from '@/lib/acesso-loja'
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 
@@ -33,6 +35,9 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const ctx = await getTenantContext()
+  const tenantId = ctx?.tenantId ?? user.id
+  if (ctx) { const bloqueio = await bloqueioIA(ctx); if (bloqueio) return bloqueio }
 
   const { mensagem, historico = [] } = await request.json()
 
@@ -43,7 +48,7 @@ export async function POST(request: NextRequest) {
 
   /* Salva mensagem do supervisor */
   await admin.from('gerente_mensagens').insert({
-    user_id: user.id, papel: 'supervisor', conteudo: mensagem,
+    user_id: tenantId, papel: 'supervisor', conteudo: mensagem,
   })
 
   /* Contexto: contatos, clientes e vendas do mês */
@@ -55,10 +60,10 @@ export async function POST(request: NextRequest) {
     { data: vendasMes },
     { data: estoque },
   ] = await Promise.all([
-    admin.from('whatsapp_contatos').select('id, nome, phone, funil_etapa, cliente_id').eq('user_id', user.id).limit(1000),
-    admin.from('clientes').select('id, nome, telefone, data_nascimento, genero, dependentes').eq('user_id', user.id).limit(1000),
-    admin.from('vendas').select('cliente_id, cliente_nome, produtos, valor, data_venda, created_at').eq('user_id', user.id).gte('created_at', inicioMes).limit(500),
-    admin.from('estoque').select('id, marca').eq('user_id', user.id).limit(2000),
+    admin.from('whatsapp_contatos').select('id, nome, phone, funil_etapa, cliente_id').eq('user_id', tenantId).limit(1000),
+    admin.from('clientes').select('id, nome, telefone, data_nascimento, genero, dependentes').eq('user_id', tenantId).limit(1000),
+    admin.from('vendas').select('cliente_id, cliente_nome, produtos, valor, data_venda, created_at').eq('user_id', tenantId).gte('created_at', inicioMes).limit(500),
+    admin.from('estoque').select('id, marca').eq('user_id', tenantId).limit(2000),
   ])
 
   const semCadastroCompleto = clientes?.filter(c => !c.data_nascimento).length ?? 0
@@ -363,7 +368,7 @@ REGRAS:
     const toolResults: any[] = []
     for (const block of res.content) {
       if (block.type === 'tool_use') {
-        const resultado = await executarConsulta(admin, user.id, block.name, block.input)
+        const resultado = await executarConsulta(admin, tenantId, block.name, block.input)
         toolResults.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(resultado) })
       }
     }
@@ -393,15 +398,15 @@ REGRAS:
     let dadosEspecialista = ''
     try {
       if (parsed.consultar_agente === 'vendas_marca' && parsed.filtro_busca) {
-        dadosEspecialista = await clientesPorMarca(admin, user.id, parsed.filtro_busca)
+        dadosEspecialista = await clientesPorMarca(admin, tenantId, parsed.filtro_busca)
       } else if (parsed.consultar_agente === 'estoque') {
         dadosEspecialista = parsed.filtro_busca
-          ? await buscarProduto(admin as never, user.id, parsed.filtro_busca)
-          : await diagnosticoEstoque(admin as never, user.id)
+          ? await buscarProduto(admin as never, tenantId, parsed.filtro_busca)
+          : await diagnosticoEstoque(admin as never, tenantId)
       } else if (parsed.consultar_agente === 'financeiro') {
-        dadosEspecialista = await situacaoFinanceira(admin as never, user.id)
+        dadosEspecialista = await situacaoFinanceira(admin as never, tenantId)
       } else if (parsed.consultar_agente === 'diagnostico') {
-        dadosEspecialista = await diagnosticoCompleto(admin as never, user.id)
+        dadosEspecialista = await diagnosticoCompleto(admin as never, tenantId)
       }
     } catch { /* usa resposta original se especialista falhar */ }
 
@@ -418,7 +423,7 @@ REGRAS:
     const op = parsed.operacao
 
     if (op.tipo === 'lembrete_nao_respondeu') {
-      const { total, nomes } = await previewLembrete(admin, user.id)
+      const { total, nomes } = await previewLembrete(admin, tenantId)
       if (total === 0) {
         parsed.resposta = 'Boa notícia: todo mundo da campanha de cadastro já respondeu! Não há ninguém pendente. 🎉'
         parsed.operacao = null
@@ -429,7 +434,7 @@ REGRAS:
     } else if (op.tipo === 'atualizar_genero_clientes') {
       const { data: semGeneroClientes } = await admin
         .from('clientes').select('id, nome')
-        .eq('user_id', user.id).is('genero', null).limit(200)
+        .eq('user_id', tenantId).is('genero', null).limit(200)
 
       if (!semGeneroClientes?.length) {
         parsed.resposta = 'Todos os clientes já têm gênero cadastrado!'
@@ -462,7 +467,7 @@ REGRAS:
     } else if (op.tipo === 'corrigir_categorias') {
       const { data: todosProd } = await admin.from('estoque')
         .select('id, nome, categoria')
-        .eq('user_id', user.id)
+        .eq('user_id', tenantId)
         .not('nome', 'is', null)
         .limit(2000)
 
@@ -495,7 +500,7 @@ REGRAS:
       } else {
         const { data: prodMarcas } = await admin.from('estoque')
           .select('id, nome, marca, genero')
-          .eq('user_id', user.id)
+          .eq('user_id', tenantId)
           .in('marca', marcas)
 
         const produtos = prodMarcas ?? []
@@ -519,7 +524,7 @@ REGRAS:
 
   /* Salva resposta do gerente */
   const { data: msgGerente } = await admin.from('gerente_mensagens').insert({
-    user_id: user.id, papel: 'gerente', conteudo: parsed.resposta,
+    user_id: tenantId, papel: 'gerente', conteudo: parsed.resposta,
   }).select().single()
 
   /* Se há tarefa, pré-calcula quantos e quem vai receber para mostrar na confirmação */
@@ -528,35 +533,35 @@ REGRAS:
     if (parsed.tarefa.contatos_especificos?.length > 0) {
       const { data: preview } = await admin
         .from('whatsapp_contatos').select('id, nome')
-        .eq('user_id', user.id)
+        .eq('user_id', tenantId)
         .in('id', parsed.tarefa.contatos_especificos)
       previewContatos = (preview ?? []) as { id: string; nome: string }[]
     } else if (parsed.tarefa.clientes_especificos?.length > 0) {
       const { data: preview } = await admin
         .from('clientes').select('id, nome')
-        .eq('user_id', user.id)
+        .eq('user_id', tenantId)
         .in('id', parsed.tarefa.clientes_especificos)
       previewContatos = (preview ?? []) as { id: string; nome: string }[]
     } else if (parsed.tarefa.filtro_contatos === 'nome_letra' && parsed.tarefa.filtro_valor) {
       const letra = String(parsed.tarefa.filtro_valor).trim().charAt(0)
-      let ql = admin.from('clientes').select('id, nome').eq('user_id', user.id).ilike('nome', `${letra}%`)
+      let ql = admin.from('clientes').select('id, nome').eq('user_id', tenantId).ilike('nome', `${letra}%`)
       const falt = parsed.tarefa.filtro_faltando
       if (falt === 'nascimento') ql = ql.is('data_nascimento', null)
       else if (falt === 'tamanhos') ql = ql.or('tamanho_camiseta.is.null,tamanho_calca.is.null')
       const { data: preview } = await ql.limit(500)
       previewContatos = (preview ?? []) as { id: string; nome: string }[]
     } else {
-      let q = admin.from('whatsapp_contatos').select('id, nome').eq('user_id', user.id)
+      let q = admin.from('whatsapp_contatos').select('id, nome').eq('user_id', tenantId)
       if (parsed.tarefa.filtro_contatos === 'funil_topo') q = q.eq('funil_etapa', 'topo')
       else if (parsed.tarefa.filtro_contatos === 'funil_fundo') q = q.eq('funil_etapa', 'fundo')
       else if (parsed.tarefa.filtro_contatos === 'sem_nascimento') {
-        const { data: semNasc } = await admin.from('clientes').select('id').eq('user_id', user.id).is('data_nascimento', null)
+        const { data: semNasc } = await admin.from('clientes').select('id').eq('user_id', tenantId).is('data_nascimento', null)
         const ids = (semNasc ?? []).map((c: { id: string }) => c.id)
         if (ids.length > 0) q = q.in('cliente_id', ids)
         else return NextResponse.json({ ok: true, resposta: 'Todos os clientes já têm data de nascimento cadastrada!', tarefa: null, previewContatos: [] })
       }
       else if (parsed.tarefa.filtro_contatos === 'sem_tamanhos') {
-        const { data: semTam } = await admin.from('clientes').select('id').eq('user_id', user.id).or('tamanho_camiseta.is.null,tamanho_calca.is.null')
+        const { data: semTam } = await admin.from('clientes').select('id').eq('user_id', tenantId).or('tamanho_camiseta.is.null,tamanho_calca.is.null')
         const ids = (semTam ?? []).map((c: { id: string }) => c.id)
         if (ids.length > 0) q = q.in('cliente_id', ids)
         else return NextResponse.json({ ok: true, resposta: 'Todos os clientes já têm os tamanhos cadastrados!', tarefa: null, previewContatos: [] })
@@ -581,6 +586,7 @@ export async function PUT(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return new NextResponse('Unauthorized', { status: 401 })
+  const tenantId = (await getTenantContext())?.tenantId ?? user.id
 
   const body = await request.json()
   const { tarefa, operacao } = body
@@ -598,7 +604,7 @@ export async function PUT(request: NextRequest) {
     const preview: PreviewItem[] = operacao.preview ?? []
 
     if (operacao.tipo === 'lembrete_nao_respondeu') {
-      const enviados = await enviarLembretes(admin, user.id)
+      const enviados = await enviarLembretes(admin, tenantId)
       return NextResponse.json({ ok: true, total: enviados, resposta: `✅ Lembrete enviado para ${enviados} cliente(s) que não tinham respondido. Quando responderem, o cadastro continua sozinho.` })
     }
 
@@ -629,7 +635,7 @@ export async function PUT(request: NextRequest) {
         if (!u.genero_sugerido) continue
         const { error } = await admin.from('clientes')
           .update({ genero: u.genero_sugerido })
-          .eq('id', u.id).eq('user_id', user.id)
+          .eq('id', u.id).eq('user_id', tenantId)
         if (!error) updated++
       }
       return NextResponse.json({ ok: true, total: updated, resposta: `✅ ${updated} cliente(s) atualizados com sucesso!` })
@@ -641,7 +647,7 @@ export async function PUT(request: NextRequest) {
         if (!u.genero_novo) continue
         const { error } = await admin.from('estoque')
           .update({ genero: u.genero_novo })
-          .eq('id', u.id).eq('user_id', user.id)
+          .eq('id', u.id).eq('user_id', tenantId)
         if (!error) updated++
       }
       return NextResponse.json({ ok: true, total: updated, resposta: `✅ ${updated} produto(s) atualizados com sucesso!` })
@@ -655,7 +661,7 @@ export async function PUT(request: NextRequest) {
         const cat = u.categoria_nova ?? inferCategoria(u.nome)
         const { error } = await admin.from('estoque')
           .update({ categoria: cat })
-          .eq('id', u.id).eq('user_id', user.id)
+          .eq('id', u.id).eq('user_id', tenantId)
         if (!error) updated++
       }
       return NextResponse.json({ ok: true, total: updated, resposta: `✅ ${updated} produto(s) com categoria corrigida!` })
@@ -673,14 +679,14 @@ export async function PUT(request: NextRequest) {
   let clientesAlvoIds: string[] | null = null
   if (tarefa.filtro_contatos === 'nome_letra' && tarefa.filtro_valor) {
     const letra = String(tarefa.filtro_valor).trim().charAt(0)
-    let ql = admin.from('clientes').select('id').eq('user_id', user.id).ilike('nome', `${letra}%`)
+    let ql = admin.from('clientes').select('id').eq('user_id', tenantId).ilike('nome', `${letra}%`)
     const falt = tarefa.filtro_faltando
     if (falt === 'nascimento') ql = ql.is('data_nascimento', null)
     else if (falt === 'tamanhos') ql = ql.or('tamanho_camiseta.is.null,tamanho_calca.is.null')
     const { data: porLetra } = await ql.limit(500)
     clientesAlvoIds = (porLetra ?? []).map((c: { id: string }) => c.id)
   } else if (tarefa.filtro_contatos === 'sem_tamanhos') {
-    const { data: semTam } = await admin.from('clientes').select('id').eq('user_id', user.id).or('tamanho_camiseta.is.null,tamanho_calca.is.null').limit(500)
+    const { data: semTam } = await admin.from('clientes').select('id').eq('user_id', tenantId).or('tamanho_camiseta.is.null,tamanho_calca.is.null').limit(500)
     clientesAlvoIds = (semTam ?? []).map((c: { id: string }) => c.id)
   }
 
@@ -690,7 +696,7 @@ export async function PUT(request: NextRequest) {
     const { data: clientesDados } = await admin
       .from('clientes')
       .select('id, nome, telefone')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .in('id', alvo)
 
     for (const cli of (clientesDados ?? [])) {
@@ -703,7 +709,7 @@ export async function PUT(request: NextRequest) {
       const { data: candidatos } = await admin
         .from('whatsapp_contatos')
         .select('id, nome, phone, cliente_id')
-        .eq('user_id', user.id)
+        .eq('user_id', tenantId)
         .ilike('phone', `%${last8}`)
       const contatoExistente = (candidatos ?? [])[0] as ContatoTarefa | undefined
 
@@ -716,7 +722,7 @@ export async function PUT(request: NextRequest) {
       } else {
         const { data: novoContato } = await admin
           .from('whatsapp_contatos')
-          .insert({ user_id: user.id, phone, nome: cli.nome, cliente_id: cli.id, funil_etapa: 'fundo' })
+          .insert({ user_id: tenantId, phone, nome: cli.nome, cliente_id: cli.id, funil_etapa: 'fundo' })
           .select('id, nome, phone, cliente_id')
           .single()
         if (novoContato) contatosList.push(novoContato as ContatoTarefa)
@@ -727,15 +733,15 @@ export async function PUT(request: NextRequest) {
     const { data } = await admin
       .from('whatsapp_contatos')
       .select('id, nome, phone, cliente_id')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .in('id', tarefa.contatos_especificos)
     contatosList = (data ?? []) as typeof contatosList
   } else {
-    let query = admin.from('whatsapp_contatos').select('id, nome, phone, cliente_id').eq('user_id', user.id)
+    let query = admin.from('whatsapp_contatos').select('id, nome, phone, cliente_id').eq('user_id', tenantId)
     if (tarefa.filtro_contatos === 'funil_topo') query = query.eq('funil_etapa', 'topo')
     else if (tarefa.filtro_contatos === 'funil_fundo') query = query.eq('funil_etapa', 'fundo')
     else if (tarefa.filtro_contatos === 'sem_nascimento') {
-      const { data: semNasc } = await admin.from('clientes').select('id').eq('user_id', user.id).is('data_nascimento', null)
+      const { data: semNasc } = await admin.from('clientes').select('id').eq('user_id', tenantId).is('data_nascimento', null)
       const ids = (semNasc ?? []).map((c: { id: string }) => c.id)
       if (ids.length > 0) query = query.in('cliente_id', ids)
     }
@@ -754,7 +760,7 @@ export async function PUT(request: NextRequest) {
     const { data: clientesRows } = await admin
       .from('clientes')
       .select('id, nome, data_nascimento, genero, tamanho_camiseta, tamanho_calca, tamanho_tenis')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .in('id', clienteIds)
     for (const c of (clientesRows ?? []) as ClienteRow[]) clienteMapa.set(c.id, c)
   }
@@ -811,7 +817,7 @@ export async function PUT(request: NextRequest) {
   /* Ninguém pra contatar */
   if (lista.length === 0) {
     const msgVazia = 'Nenhum contato encontrado para essa tarefa.'
-    await admin.from('gerente_mensagens').insert({ user_id: user.id, papel: 'gerente', conteudo: msgVazia })
+    await admin.from('gerente_mensagens').insert({ user_id: tenantId, papel: 'gerente', conteudo: msgVazia })
     return NextResponse.json({ ok: true, total: 0, resposta: msgVazia })
   }
 
@@ -819,13 +825,13 @@ export async function PUT(request: NextRequest) {
      evita dois agentes disputando a mesma conversa */
   await admin.from('agente_conversa_estado')
     .update({ status: 'cancelado', updated_at: new Date().toISOString() })
-    .eq('user_id', user.id)
+    .eq('user_id', tenantId)
     .in('contato_id', lista.map(c => c.id))
     .in('status', ['iniciando', 'aguardando', 'processando'])
 
   /* Cria a tarefa */
   const { data: novaTarefa } = await admin.from('agente_tarefas').insert({
-    user_id:   user.id,
+    user_id:   tenantId,
     titulo:    tarefa.titulo,
     instrucao: tarefa.instrucao,
     tipo:      tarefa.tipo,
@@ -840,7 +846,7 @@ export async function PUT(request: NextRequest) {
      derrubar o lote inteiro (era o que apagava a campanha). */
   const { error: estadoErr } = await admin.from('agente_conversa_estado').upsert(
     listaComSeed.map(({ contato, seed }) => ({
-      user_id:         user.id,
+      user_id:         tenantId,
       tarefa_id:       novaTarefa.id,
       contato_id:      contato.id,
       status:          'iniciando',
@@ -861,12 +867,12 @@ export async function PUT(request: NextRequest) {
   const primeiros = lista.slice(0, 10)
   after(async () => {
     for (const contato of primeiros) {
-      try { await executarTurnoTarefa(admin, user.id, novaTarefa.id, contato.id) } catch { /* segue */ }
+      try { await executarTurnoTarefa(admin, tenantId, novaTarefa.id, contato.id) } catch { /* segue */ }
     }
   })
 
   await admin.from('gerente_mensagens').insert({
-    user_id:   user.id,
+    user_id:   tenantId,
     papel:     'gerente',
     conteudo:  `✅ Tarefa "${tarefa.titulo}" criada! Iniciando com ${lista.length} contatos. Dados que já existem no cadastro serão confirmados com o cliente, e só o que falta será perguntado.`,
     tarefa_id: novaTarefa.id,

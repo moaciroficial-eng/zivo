@@ -2,6 +2,10 @@ import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import { getModo } from '@/lib/modo'
+import { getTenantContext } from '@/lib/tenant'
+import { adminClient } from '@/lib/supabase/admin'
+import { verificarAcessoLoja } from '@/lib/assinatura'
+import { lerSegredos } from '@/lib/segredos'
 import DashboardClient from './DashboardClient'
 import { gerarOportunidades } from '@/lib/inteligencia/oportunidades'
 import { construirCopyOportunidadesComIA, construirCopyOportunidades } from '@/lib/inteligencia/copy'
@@ -24,6 +28,15 @@ export default async function DashboardPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
+  /* Contexto de tenant (funcionário vê a loja do dono) + enforcement
+     de billing: assinatura inativa além da carência cai pra tela de
+     assinatura. Loja fundadora/isenta nunca é redirecionada. */
+  const ctx = await getTenantContext()
+  const tenantId = ctx?.tenantId ?? user.id
+  const acesso = await verificarAcessoLoja(adminClient(), tenantId, { isentoContexto: ctx?.isento })
+  if (acesso.bloqueado) redirect('/assinatura?bloqueado=1')
+  const segredos = await lerSegredos(adminClient(), tenantId)
+
   const now     = new Date()
   const year    = now.getUTCFullYear()
   const month   = now.getUTCMonth() + 1
@@ -42,19 +55,19 @@ export default async function DashboardPage() {
     { count: marcasCount },
     { data: cfg },
   ] = await Promise.all([
-    supabase.from('vendas').select('valor').eq('user_id', user.id),
-    supabase.from('vendas').select('valor, data_venda, produtos, cliente_id').eq('user_id', user.id)
+    supabase.from('vendas').select('valor').eq('user_id', tenantId),
+    supabase.from('vendas').select('valor, data_venda, produtos, cliente_id').eq('user_id', tenantId)
       .gte('data_venda', mesStart).lt('data_venda', nextMonth),
-    supabase.from('estoque').select('nome, marca, preco_custo').eq('user_id', user.id),
-    supabase.from('metas').select('*').eq('user_id', user.id).eq('mes', mes).maybeSingle(),
-    supabase.from('clientes').select('id', { count: 'exact', head: true }).eq('user_id', user.id),
-    supabase.from('marcas').select('id', { count: 'exact', head: true }).eq('user_id', user.id),
-    supabase.from('loja_config').select('nome_loja, meta_phone_number_id, meta_access_token, whatsapp_provider').eq('user_id', user.id).maybeSingle(),
+    supabase.from('estoque').select('nome, marca, preco_custo').eq('user_id', tenantId),
+    supabase.from('metas').select('*').eq('user_id', tenantId).eq('mes', mes).maybeSingle(),
+    supabase.from('clientes').select('id', { count: 'exact', head: true }).eq('user_id', tenantId),
+    supabase.from('marcas').select('id', { count: 'exact', head: true }).eq('user_id', tenantId),
+    supabase.from('loja_config').select('nome_loja, meta_phone_number_id').eq('user_id', tenantId).maybeSingle(),
   ])
 
   /* "Vendido pelo Terny este mês" -- vendas do mês de clientes com origem_lead
      preenchida (vieram da qualificação automática do WhatsApp). */
-  const { data: clientesTerny } = await supabase.from('clientes').select('id').eq('user_id', user.id).not('origem_lead', 'is', null)
+  const { data: clientesTerny } = await supabase.from('clientes').select('id').eq('user_id', tenantId).not('origem_lead', 'is', null)
   const idsTerny = new Set((clientesTerny ?? []).map(c => c.id))
   const vendidoTernyMes = (vendasMes ?? [])
     .filter(v => v.cliente_id && idsTerny.has(v.cliente_id))
@@ -66,7 +79,7 @@ export default async function DashboardPage() {
     clientes: (clientesCount ?? 0) > 0,
     estoque:  (estoqueItems?.length ?? 0) > 0,
     marcas:   (marcasCount ?? 0) > 0,
-    whatsapp: !!(cfg?.meta_phone_number_id && cfg?.meta_access_token) || cfg?.whatsapp_provider === 'meta',
+    whatsapp: !!(cfg?.meta_phone_number_id && segredos.meta_access_token),
     meta:     !!metaRow,
   }
 
@@ -121,11 +134,11 @@ export default async function DashboardPage() {
     supabase
       .from('atendimento_escalacoes')
       .select('id, pergunta, created_at, updated_at, contato:whatsapp_contatos(id, nome, phone)')
-      .eq('user_id', user.id)
+      .eq('user_id', tenantId)
       .eq('status', 'pendente')
       .order('updated_at', { ascending: false })
       .limit(30),
-    comTimeout(gerarOportunidades(supabase, user.id, { limite: 5 }), 3000, []),
+    comTimeout(gerarOportunidades(supabase, tenantId, { limite: 5 }), 3000, []),
   ])
   const oportunidadesHoje = await comTimeout(
     construirCopyOportunidadesComIA(supabase, oportunidadesRaw),

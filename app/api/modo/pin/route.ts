@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createClient as createAdmin } from '@supabase/supabase-js'
 import { getModo, hashPin } from '@/lib/modo'
+import { getTenantContext } from '@/lib/tenant'
+import { adminClient } from '@/lib/supabase/admin'
+import { lerSegredos, salvarSegredos } from '@/lib/segredos'
+import { rateLimitDistribuido } from '@/lib/rate-limit-db'
+import { ipDaRequisicao } from '@/lib/rate-limit'
 
 /* Define/troca o PIN do modo funcionária. Só permitido no modo dono (quem já
    está no modo restrito não pode trocar o PIN). Se já existe um PIN, exige o
@@ -20,18 +24,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, erro: 'O PIN deve ter de 4 a 8 dígitos.' })
   }
 
-  const admin = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-  const { data } = await admin.from('loja_config').select('modo_pin_hash').eq('user_id', user.id).maybeSingle()
+  const ctx = await getTenantContext()
+  const tenantId = ctx?.tenantId ?? user.id
+  if (!(await rateLimitDistribuido(`pin:${tenantId}:${ipDaRequisicao(request)}`, 10, 900))) {
+    return NextResponse.json({ ok: false, erro: 'Muitas tentativas. Aguarde alguns minutos.' }, { status: 429 })
+  }
+  const admin = adminClient()
+  const segredos = await lerSegredos(admin, tenantId)
 
-  if (data?.modo_pin_hash) {
-    if (!pinAtual || hashPin(user.id, pinAtual) !== data.modo_pin_hash) {
+  if (segredos.modo_pin_hash) {
+    if (!pinAtual || hashPin(tenantId, pinAtual) !== segredos.modo_pin_hash) {
       return NextResponse.json({ ok: false, erro: 'PIN atual incorreto.' }, { status: 403 })
     }
   }
 
-  const { error } = await admin.from('loja_config')
-    .upsert({ user_id: user.id, modo_pin_hash: hashPin(user.id, pin.trim()) }, { onConflict: 'user_id' })
-  if (error) return NextResponse.json({ ok: false, erro: error.message }, { status: 500 })
+  const r = await salvarSegredos(admin, tenantId, { modo_pin_hash: hashPin(tenantId, pin.trim()) })
+  if (!r.ok) return NextResponse.json({ ok: false, erro: 'Não consegui salvar o PIN.' }, { status: 500 })
 
   return NextResponse.json({ ok: true })
 }

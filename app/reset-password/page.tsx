@@ -31,7 +31,7 @@ function ResetForm() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (password !== confirm) { setError('As senhas não coincidem.'); return }
-    if (password.length < 6)  { setError('A senha deve ter pelo menos 6 caracteres.'); return }
+    if (password.length < 8)  { setError('A senha deve ter pelo menos 8 caracteres.'); return }
 
     setLoading(true); setError(null)
     const { error } = await supabase.auth.updateUser({ password })
@@ -78,7 +78,7 @@ function ResetForm() {
                 <label className="text-sm font-medium text-zinc-300">Nova senha</label>
                 <input
                   type="password" required value={password} onChange={e => setPassword(e.target.value)}
-                  placeholder="Mínimo 6 caracteres"
+                  placeholder="Mínimo 8 caracteres"
                   className="bg-zinc-800 border border-zinc-700 text-white placeholder-zinc-500 rounded-lg px-4 py-2.5 text-sm outline-none transition focus:border-[#C79A54] focus:ring-2 focus:ring-[#C79A54]/20"
                 />
               </div>

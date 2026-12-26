@@ -72,7 +72,7 @@ export async function GET(request: NextRequest) {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function processarAniversarios(admin: any, userId: string, creds?: import('@/lib/whatsapp').ZapiCreds): Promise<number> {
+async function processarAniversarios(admin: any, userId: string, creds?: import('@/lib/whatsapp').WhatsAppCreds): Promise<number> {
   const hoje = new Date()
   const amanha = new Date(hoje); amanha.setDate(hoje.getDate() + 1)
   const domingo = proximoDomingo(hoje)
