@@ -17,7 +17,7 @@ Para ativar (1 passo, Moacir ou coordenador com acesso de escrita):
    baseline + drift + isolamento de 2 lojas).
 
 ```yaml
-# CI mínimo do Terny (Bloco 0 — governança).
+# CI mínimo do Terny (governança; baseline pós-Fase 5, 54 tabelas).
 # Sem nenhum segredo: build usa valores fictícios, banco é descartável.
 name: CI
 
@@ -81,11 +81,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Instalar cliente psql
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
-      - name: Stub Supabase + baseline + drift + isolamento 2 lojas
+      - name: Stub Supabase + baseline + isolamento 2 lojas
         run: |
           PSQL="psql -h localhost -U postgres -d terny_teste -v ON_ERROR_STOP=1 -q"
           $PSQL -f tests/db/stub-supabase.sql
           $PSQL -f supabase/baseline/schema.sql
-          $PSQL -f supabase/migrations/20261226000002_bloco0_governanca_drift.sql
           $PSQL -f tests/db/isolamento.sql
 ```

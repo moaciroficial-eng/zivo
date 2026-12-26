@@ -1,5 +1,5 @@
 -- =====================================================================
--- Terny — BASELINE DE SCHEMA (snapshot de produção, Bloco 0 governança)
+-- Terny — BASELINE DE SCHEMA (snapshot de produção pós-Fase 5, frente limpezas/docs)
 -- Gerado em 2026-12-26 a partir dos catálogos do Supabase de produção
 -- (projeto zivo-projection, ref hpaiihfbrvldfxjueeaw), somente leitura.
 -- Contém SOMENTE estrutura: nenhum dado, nenhum segredo.
@@ -11,12 +11,11 @@
 -- nas tabelas, pra não mascarar divergência).
 --
 -- Procedimento completo: supabase/baseline/README.md
--- Estado retratado: 44 tabelas, 556 colunas, RLS em 44/44, 45 policies
--- em public + 8 em storage.objects, pós-migration da Fase 3
--- (20261226000001). As correções de drift do Bloco 0 (policies de
--- alertas_estoque/relatorios_semanais, unique de contato_insights)
--- NÃO estão aqui: vão na migration 20261226000002, aplicada depois
--- desta baseline num banco novo, e em produção pelo coordenador.
+-- Estado retratado: 54 tabelas, 608 colunas, RLS em 54/54, 74 policies
+-- em public + 15 em storage.objects, pós-Fase 5 (migrations até
+-- 20261226000006 aplicadas e registradas; 20 no registro).
+-- Num banco novo: aplicar ESTA baseline e depois só migrations
+-- posteriores a 20261226000006. Não replayar as antigas.
 -- =====================================================================
 
 begin;
@@ -33,6 +32,15 @@ do $$ begin
   create extension if not exists "uuid-ossp";
 exception when others then raise notice 'uuid-ossp indisponivel, seguindo';
 end $$;
+
+create table public."admin_audit_logs" (
+  "id" uuid default gen_random_uuid() not null,
+  "ator_email" text,
+  "acao" text not null,
+  "alvo_user_id" uuid,
+  "detalhe" jsonb,
+  "criado_em" timestamp with time zone default now() not null
+);
 
 create table public."agente_auditoria" (
   "id" uuid default gen_random_uuid() not null,
@@ -163,6 +171,14 @@ create table public."app_erros" (
   "criado_em" timestamp with time zone default now() not null
 );
 
+create table public."assinatura_eventos" (
+  "id" uuid default gen_random_uuid() not null,
+  "user_id" uuid not null,
+  "tipo" text not null,
+  "detalhe" jsonb,
+  "criado_em" timestamp with time zone default now() not null
+);
+
 create table public."assinaturas" (
   "user_id" uuid not null,
   "plano" text,
@@ -172,7 +188,12 @@ create table public."assinaturas" (
   "gateway_sub_id" text,
   "proximo_vencimento" timestamp with time zone,
   "criado_em" timestamp with time zone default now() not null,
-  "atualizado_em" timestamp with time zone default now() not null
+  "atualizado_em" timestamp with time zone default now() not null,
+  "organization_id" uuid,
+  "isento" boolean default false not null,
+  "suspensa_em" timestamp with time zone,
+  "cancelada_em" timestamp with time zone,
+  "ultimo_aviso_em" timestamp with time zone
 );
 
 create table public."atendimento_escalacoes" (
@@ -499,9 +520,6 @@ create table public."loja_config" (
   "desconto_aniversario" integer default 40,
   "vende_tenis" boolean default true,
   "vende_feminino" boolean default false,
-  "zapi_instance_id" text,
-  "zapi_token" text,
-  "zapi_client_token" text,
   "processamento_ativo" boolean default true not null,
   "whatsapp_provider" text default 'zapi'::text not null,
   "meta_phone_number_id" text,
@@ -539,6 +557,16 @@ create table public."loja_config" (
   "pix_ativo" boolean default false not null,
   "porteiro_ativo" boolean default false not null,
   "porteiro_mensagem" text
+);
+
+create table public."loja_segredos" (
+  "user_id" uuid not null,
+  "meta_access_token" text,
+  "fiscal_csc" text,
+  "fiscal_cert_senha" text,
+  "mp_access_token" text,
+  "modo_pin_hash" text,
+  "atualizado_em" timestamp with time zone default now() not null
 );
 
 create table public."marcas" (
@@ -631,6 +659,31 @@ create table public."oportunidades_log" (
   "criado_em" timestamp with time zone default now() not null
 );
 
+create table public."organization_members" (
+  "id" uuid default gen_random_uuid() not null,
+  "organization_id" uuid not null,
+  "user_id" uuid,
+  "email" text,
+  "role" text default 'member'::text not null,
+  "status" text default 'convite'::text not null,
+  "convite_token_hash" text,
+  "convite_expira_em" timestamp with time zone,
+  "convidado_por" uuid,
+  "aceito_em" timestamp with time zone,
+  "criado_em" timestamp with time zone default now() not null,
+  "atualizado_em" timestamp with time zone default now() not null
+);
+
+create table public."organizations" (
+  "id" uuid default gen_random_uuid() not null,
+  "owner_user_id" uuid not null,
+  "nome" text default 'Minha loja'::text not null,
+  "status" text default 'ativa'::text not null,
+  "isento" boolean default false not null,
+  "criado_em" timestamp with time zone default now() not null,
+  "atualizado_em" timestamp with time zone default now() not null
+);
+
 create table public."parcelas_crediario" (
   "id" uuid default gen_random_uuid() not null,
   "user_id" uuid not null,
@@ -644,6 +697,11 @@ create table public."parcelas_crediario" (
   "valor_pago" numeric(12,2) default 0 not null
 );
 
+create table public."permissions" (
+  "nome" text not null,
+  "descricao" text not null
+);
+
 create table public."push_subscriptions" (
   "id" uuid default gen_random_uuid() not null,
   "user_id" uuid not null,
@@ -652,6 +710,12 @@ create table public."push_subscriptions" (
   "auth" text not null,
   "user_agent" text,
   "criado_em" timestamp with time zone default now() not null
+);
+
+create table public."rate_limit_buckets" (
+  "chave" text not null,
+  "janela_inicio" timestamp with time zone default now() not null,
+  "contador" integer default 0 not null
 );
 
 create table public."relatorios_semanais" (
@@ -663,6 +727,23 @@ create table public."relatorios_semanais" (
   "dados" jsonb,
   "enviado" boolean default false not null,
   "created_at" timestamp with time zone default now() not null
+);
+
+create table public."role_permissions" (
+  "role" text not null,
+  "permission" text not null
+);
+
+create table public."roles" (
+  "nome" text not null,
+  "descricao" text not null
+);
+
+create table public."uso_mensal" (
+  "user_id" uuid not null,
+  "mes" text not null,
+  "ia_chamadas" integer default 0 not null,
+  "atualizado_em" timestamp with time zone default now() not null
 );
 
 create table public."vendas" (
@@ -722,6 +803,7 @@ create table public."whatsapp_mensagens" (
   "created_at" timestamp with time zone default now() not null
 );
 
+alter table public."admin_audit_logs" add constraint "admin_audit_logs_pkey" PRIMARY KEY (id);
 alter table public."agente_auditoria" add constraint "agente_auditoria_pkey" PRIMARY KEY (id);
 alter table public."agente_conversa_estado" add constraint "agente_conversa_estado_pkey" PRIMARY KEY (id);
 alter table public."agente_conversa_estado" add constraint "agente_conversa_estado_tarefa_id_contato_id_key" UNIQUE (tarefa_id, contato_id);
@@ -736,6 +818,8 @@ alter table public."alertas_estoque" add constraint "alertas_estoque_pkey" PRIMA
 alter table public."aniversario_cupons" add constraint "aniversario_cupons_pkey" PRIMARY KEY (id);
 alter table public."aniversario_cupons" add constraint "aniversario_cupons_user_id_cliente_id_ano_key" UNIQUE (user_id, cliente_id, ano);
 alter table public."app_erros" add constraint "app_erros_pkey" PRIMARY KEY (id);
+alter table public."assinatura_eventos" add constraint "assinatura_eventos_pkey" PRIMARY KEY (id);
+alter table public."assinaturas" add constraint "assinaturas_status_check" CHECK ((status = ANY (ARRAY['trial'::text, 'ativa'::text, 'inadimplente'::text, 'cancelada'::text, 'suspensa'::text])));
 alter table public."assinaturas" add constraint "assinaturas_pkey" PRIMARY KEY (user_id);
 alter table public."atendimento_escalacoes" add constraint "atendimento_escalacoes_pkey" PRIMARY KEY (id);
 alter table public."biblioteca_fotos" add constraint "biblioteca_fotos_fotos_referencia_check" CHECK (((jsonb_typeof(fotos_referencia) = 'array'::text) AND (jsonb_array_length(fotos_referencia) <= 2)));
@@ -770,6 +854,7 @@ alter table public."inteligencia_acoes" add constraint "inteligencia_acoes_pkey"
 alter table public."loja_config" add constraint "loja_config_pix_tipo_check" CHECK (((pix_tipo IS NULL) OR (pix_tipo = ANY (ARRAY['cnpj'::text, 'cpf'::text, 'telefone'::text, 'email'::text, 'aleatoria'::text]))));
 alter table public."loja_config" add constraint "loja_config_pkey" PRIMARY KEY (id);
 alter table public."loja_config" add constraint "loja_config_user_id_key" UNIQUE (user_id);
+alter table public."loja_segredos" add constraint "loja_segredos_pkey" PRIMARY KEY (user_id);
 alter table public."marcas" add constraint "marcas_pkey" PRIMARY KEY (id);
 alter table public."mensagens_agendadas" add constraint "mensagens_agendadas_pkey" PRIMARY KEY (id);
 alter table public."metas" add constraint "metas_plano_status_check" CHECK (((plano_status IS NULL) OR (plano_status = ANY (ARRAY['aguardando_muse'::text, 'aguardando_aprovacao'::text, 'aprovado'::text]))));
@@ -780,10 +865,21 @@ alter table public."notas_fiscais" add constraint "notas_fiscais_user_id_ref_key
 alter table public."ofertas" add constraint "ofertas_status_check" CHECK ((status = ANY (ARRAY['enviada'::text, 'aguardando_resposta'::text, 'cancelada'::text])));
 alter table public."ofertas" add constraint "ofertas_pkey" PRIMARY KEY (id);
 alter table public."oportunidades_log" add constraint "oportunidades_log_pkey" PRIMARY KEY (id);
+alter table public."organization_members" add constraint "organization_members_role_check" CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text, 'member'::text])));
+alter table public."organization_members" add constraint "organization_members_status_check" CHECK ((status = ANY (ARRAY['ativo'::text, 'convite'::text, 'revogado'::text])));
+alter table public."organization_members" add constraint "organization_members_pkey" PRIMARY KEY (id);
+alter table public."organizations" add constraint "organizations_status_check" CHECK ((status = ANY (ARRAY['ativa'::text, 'bloqueada'::text])));
+alter table public."organizations" add constraint "organizations_pkey" PRIMARY KEY (id);
+alter table public."organizations" add constraint "organizations_owner_user_id_key" UNIQUE (owner_user_id);
 alter table public."parcelas_crediario" add constraint "parcelas_crediario_pkey" PRIMARY KEY (id);
+alter table public."permissions" add constraint "permissions_pkey" PRIMARY KEY (nome);
 alter table public."push_subscriptions" add constraint "push_subscriptions_pkey" PRIMARY KEY (id);
 alter table public."push_subscriptions" add constraint "push_subscriptions_user_id_endpoint_key" UNIQUE (user_id, endpoint);
+alter table public."rate_limit_buckets" add constraint "rate_limit_buckets_pkey" PRIMARY KEY (chave);
 alter table public."relatorios_semanais" add constraint "relatorios_semanais_pkey" PRIMARY KEY (id);
+alter table public."role_permissions" add constraint "role_permissions_pkey" PRIMARY KEY (role, permission);
+alter table public."roles" add constraint "roles_pkey" PRIMARY KEY (nome);
+alter table public."uso_mensal" add constraint "uso_mensal_pkey" PRIMARY KEY (user_id, mes);
 alter table public."vendas" add constraint "vendas_pkey" PRIMARY KEY (id);
 alter table public."whatsapp_contatos" add constraint "whatsapp_contatos_atendimento_modo_check" CHECK ((atendimento_modo = ANY (ARRAY['muse'::text, 'humano'::text])));
 alter table public."whatsapp_contatos" add constraint "whatsapp_contatos_pkey" PRIMARY KEY (id);
@@ -792,6 +888,7 @@ alter table public."whatsapp_mensagens" add constraint "whatsapp_mensagens_direc
 alter table public."whatsapp_mensagens" add constraint "whatsapp_mensagens_pkey" PRIMARY KEY (id);
 alter table public."whatsapp_mensagens" add constraint "whatsapp_mensagens_message_id_key" UNIQUE (message_id);
 
+CREATE INDEX admin_audit_logs_criado_idx ON public.admin_audit_logs USING btree (criado_em DESC);
 CREATE INDEX agente_sugestoes_pendentes ON public.agente_sugestoes USING btree (user_id, created_at DESC) WHERE (status = 'pendente'::text);
 CREATE UNIQUE INDEX agente_rascunho_comprovante_hash_idx ON public.agente_venda_rascunhos USING btree (user_id, pix_comprovante_hash) WHERE (pix_comprovante_hash IS NOT NULL);
 CREATE UNIQUE INDEX agente_rascunho_comprovante_msg_idx ON public.agente_venda_rascunhos USING btree (pix_comprovante_mensagem_id) WHERE (pix_comprovante_mensagem_id IS NOT NULL);
@@ -799,33 +896,87 @@ CREATE UNIQUE INDEX agente_rascunho_idempotencia_idx ON public.agente_venda_rasc
 CREATE UNIQUE INDEX agentes_user_tipo_idx ON public.agentes USING btree (user_id, tipo);
 CREATE INDEX app_erros_criado_idx ON public.app_erros USING btree (criado_em DESC);
 CREATE INDEX app_erros_user_idx ON public.app_erros USING btree (user_id);
+CREATE INDEX assinatura_eventos_user_idx ON public.assinatura_eventos USING btree (user_id, criado_em DESC);
 CREATE INDEX biblioteca_fotos_modelo_idx ON public.biblioteca_fotos USING btree (user_id, modelo);
 CREATE INDEX biblioteca_fotos_pendentes_idx ON public.biblioteca_fotos USING btree (user_id, status_foto) WHERE (status_foto = 'pendente'::text);
 CREATE INDEX biblioteca_fotos_user_idx ON public.biblioteca_fotos USING btree (user_id);
+CREATE INDEX caixas_user_idx ON public.caixas USING btree (user_id);
+CREATE INDEX campanhas_user_idx ON public.campanhas USING btree (user_id);
 CREATE INDEX chat_ia_mensagens_user_id_created_at_idx ON public.chat_ia_mensagens USING btree (user_id, created_at DESC);
 CREATE INDEX cliente_creditos_cliente_idx ON public.cliente_creditos USING btree (cliente_id, created_at DESC);
+CREATE INDEX clientes_user_idx ON public.clientes USING btree (user_id);
 CREATE UNIQUE INDEX clube_membros_user_email_uidx ON public.clube_membros USING btree (user_id, lower(email));
 CREATE UNIQUE INDEX contato_insights_contato_idx ON public.contato_insights USING btree (contato_id);
+CREATE UNIQUE INDEX contato_insights_user_cliente_idx ON public.contato_insights USING btree (user_id, cliente_id);
+CREATE INDEX contato_insights_user_idx ON public.contato_insights USING btree (user_id);
+CREATE INDEX crediario_user_idx ON public.crediario USING btree (user_id);
 CREATE INDEX idx_crediario_pagamentos_cliente ON public.crediario_pagamentos USING btree (cliente_id, data_pagamento DESC);
 CREATE INDEX idx_crediario_pagamentos_crediario ON public.crediario_pagamentos USING btree (crediario_id, data_pagamento DESC);
 CREATE INDEX idx_crediario_pagamentos_grupo ON public.crediario_pagamentos USING btree (grupo_id);
 CREATE INDEX disparo_template_envios_disparo_id_idx ON public.disparo_template_envios USING btree (disparo_id);
 CREATE INDEX disparo_template_envios_message_id_idx ON public.disparo_template_envios USING btree (message_id);
 CREATE INDEX estoque_codigo_barras_idx ON public.estoque USING btree (codigo_barras) WHERE (codigo_barras IS NOT NULL);
+CREATE INDEX estoque_user_idx ON public.estoque USING btree (user_id);
 CREATE INDEX idx_estoque_nfe_grupo ON public.estoque USING btree (nfe_grupo_id) WHERE (nfe_grupo_id IS NOT NULL);
 CREATE INDEX idx_estoque_status ON public.estoque USING btree (user_id, status) WHERE (status = 'aguardando_recebimento'::text);
 CREATE INDEX loja_config_ativas_idx ON public.loja_config USING btree (user_id) WHERE (processamento_ativo = true);
 CREATE UNIQUE INDEX loja_config_clube_dominio_key ON public.loja_config USING btree (clube_dominio) WHERE (clube_dominio IS NOT NULL);
 CREATE INDEX loja_config_meta_phone_idx ON public.loja_config USING btree (meta_phone_number_id) WHERE (meta_phone_number_id IS NOT NULL);
+CREATE UNIQUE INDEX loja_config_meta_phone_uidx ON public.loja_config USING btree (meta_phone_number_id) WHERE (meta_phone_number_id IS NOT NULL);
 CREATE INDEX mensagens_agendadas_pendentes ON public.mensagens_agendadas USING btree (user_id, enviar_em) WHERE (enviada = false);
 CREATE INDEX ofertas_contato_id_idx ON public.ofertas USING btree (contato_id);
 CREATE INDEX ofertas_user_id_idx ON public.ofertas USING btree (user_id);
 CREATE INDEX oportunidades_log_user_idx ON public.oportunidades_log USING btree (user_id, criado_em);
+CREATE INDEX organization_members_email_status_idx ON public.organization_members USING btree (lower(email), status);
+CREATE UNIQUE INDEX organization_members_org_email_uidx ON public.organization_members USING btree (organization_id, lower(email)) WHERE (email IS NOT NULL);
+CREATE UNIQUE INDEX organization_members_org_user_uidx ON public.organization_members USING btree (organization_id, user_id) WHERE (user_id IS NOT NULL);
+CREATE INDEX organization_members_token_idx ON public.organization_members USING btree (convite_token_hash) WHERE (convite_token_hash IS NOT NULL);
+CREATE INDEX organization_members_user_status_idx ON public.organization_members USING btree (user_id, status);
 CREATE INDEX push_subscriptions_user_idx ON public.push_subscriptions USING btree (user_id);
+CREATE INDEX vendas_user_data_idx ON public.vendas USING btree (user_id, data_venda);
 CREATE INDEX whatsapp_contatos_user_ts ON public.whatsapp_contatos USING btree (user_id, ultima_mensagem_at DESC NULLS LAST);
 CREATE INDEX whatsapp_mensagens_contato_ts ON public.whatsapp_mensagens USING btree (contato_id, "timestamp" DESC);
+CREATE INDEX whatsapp_mensagens_user_ts_idx ON public.whatsapp_mensagens USING btree (user_id, "timestamp" DESC);
 
 -- Funções (todas SECURITY DEFINER em produção; ver README sobre search_path)
+CREATE OR REPLACE FUNCTION public.checar_limite_plano()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_isento boolean;
+  v_plano text;
+  v_status text;
+  v_limite integer;
+  v_total integer;
+begin
+  select o.isento into v_isento
+  from public.organizations o where o.owner_user_id = new.user_id;
+  if v_isento is null or v_isento then
+    return new;  -- sem organização (legado) ou fundadora: sem limite
+  end if;
+
+  select a.plano, a.status into v_plano, v_status
+  from public.assinaturas a where a.user_id = new.user_id;
+
+  if tg_table_name = 'estoque' then
+    v_limite := case when v_status = 'trial' or v_plano is null or v_plano = 'pro' then 5000 else 500 end;
+    select count(*) into v_total from public.estoque where user_id = new.user_id;
+  else
+    v_limite := case when v_status = 'trial' or v_plano is null or v_plano = 'pro' then 10000 else 1000 end;
+    select count(*) into v_total from public.clientes where user_id = new.user_id;
+  end if;
+
+  if v_total >= v_limite then
+    raise exception 'Limite do plano atingido (% registros). Faça upgrade em Assinatura.', v_limite
+      using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.confirmar_agente_venda(p_user_id uuid, p_rascunho_id uuid)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -1005,6 +1156,62 @@ begin
 end;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.consumir_rate_limit(p_chave text, p_limite integer, p_janela_segundos integer)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_contador integer;
+begin
+  insert into public.rate_limit_buckets (chave, janela_inicio, contador)
+  values (p_chave, now(), 1)
+  on conflict (chave) do update set
+    contador = case
+      when public.rate_limit_buckets.janela_inicio < now() - make_interval(secs => p_janela_segundos)
+        then 1
+      else public.rate_limit_buckets.contador + 1
+    end,
+    janela_inicio = case
+      when public.rate_limit_buckets.janela_inicio < now() - make_interval(secs => p_janela_segundos)
+        then now()
+      else public.rate_limit_buckets.janela_inicio
+    end
+  returning contador into v_contador;
+  return v_contador <= p_limite;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.eh_membro_da_loja(p_owner_user_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select exists (
+    select 1
+    from public.organization_members m
+    join public.organizations o on o.id = m.organization_id
+    where o.owner_user_id = p_owner_user_id
+      and m.user_id = auth.uid()
+      and m.status = 'ativo'
+  );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.eh_membro_da_loja_texto(p_owner text)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  return public.eh_membro_da_loja(p_owner::uuid) or auth.uid()::text = p_owner;
+exception when others then
+  return false;
+end;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.estornar_pagamento_crediario(p_grupo_id uuid, p_motivo text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -1075,10 +1282,31 @@ begin
 end;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.papel_na_loja(p_owner_user_id uuid)
+ RETURNS text
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select case
+    when auth.uid() = p_owner_user_id then 'owner'
+    else (
+      select m.role
+      from public.organization_members m
+      join public.organizations o on o.id = m.organization_id
+      where o.owner_user_id = p_owner_user_id
+        and m.user_id = auth.uid()
+        and m.status = 'ativo'
+      limit 1
+    )
+  end;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.recalcular_saldo_credito()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
   alvo uuid := COALESCE(NEW.cliente_id, OLD.cliente_id);
@@ -1219,6 +1447,25 @@ begin
     'venda_id', v_venda_id,
     'quitado', v_quitado
   );
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.registrar_uso_ia(p_user_id uuid, p_mes text)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uso integer;
+begin
+  insert into public.uso_mensal (user_id, mes, ia_chamadas)
+  values (p_user_id, p_mes, 1)
+  on conflict (user_id, mes) do update set
+    ia_chamadas = public.uso_mensal.ia_chamadas + 1,
+    atualizado_em = now()
+  returning ia_chamadas into v_uso;
+  return v_uso;
 end;
 $function$;
 
@@ -1393,6 +1640,8 @@ end;
 $function$;
 
 CREATE TRIGGER trigger_recalcular_saldo_credito AFTER INSERT OR DELETE OR UPDATE ON public.cliente_creditos FOR EACH ROW EXECUTE FUNCTION recalcular_saldo_credito();
+CREATE TRIGGER clientes_limite_plano BEFORE INSERT ON public.clientes FOR EACH ROW EXECUTE FUNCTION checar_limite_plano();
+CREATE TRIGGER estoque_limite_plano BEFORE INSERT ON public.estoque FOR EACH ROW EXECUTE FUNCTION checar_limite_plano();
 
 -- Chaves estrangeiras (inclui user_id -> auth.users)
 alter table public."agente_auditoria" add constraint "agente_auditoria_rascunho_id_fkey" FOREIGN KEY (rascunho_id) REFERENCES agente_venda_rascunhos(id) ON DELETE SET NULL;
@@ -1414,6 +1663,7 @@ alter table public."agentes" add constraint "agentes_user_id_fkey" FOREIGN KEY (
 alter table public."alertas_estoque" add constraint "alertas_estoque_estoque_id_fkey" FOREIGN KEY (estoque_id) REFERENCES estoque(id) ON DELETE CASCADE;
 alter table public."alertas_estoque" add constraint "alertas_estoque_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."aniversario_cupons" add constraint "aniversario_cupons_cliente_id_fkey" FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE CASCADE;
+alter table public."assinaturas" add constraint "assinaturas_organization_id_fkey" FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE SET NULL;
 alter table public."assinaturas" add constraint "assinaturas_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."atendimento_escalacoes" add constraint "atendimento_escalacoes_contato_id_fkey" FOREIGN KEY (contato_id) REFERENCES whatsapp_contatos(id) ON DELETE CASCADE;
 alter table public."atendimento_escalacoes" add constraint "atendimento_escalacoes_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
@@ -1450,6 +1700,7 @@ alter table public."gerente_mensagens" add constraint "gerente_mensagens_tarefa_
 alter table public."gerente_mensagens" add constraint "gerente_mensagens_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."inteligencia_acoes" add constraint "inteligencia_acoes_cliente_id_fkey" FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE CASCADE;
 alter table public."loja_config" add constraint "loja_config_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+alter table public."loja_segredos" add constraint "loja_segredos_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."marcas" add constraint "marcas_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."mensagens_agendadas" add constraint "mensagens_agendadas_campanha_id_fkey" FOREIGN KEY (campanha_id) REFERENCES campanhas(id) ON DELETE CASCADE;
 alter table public."mensagens_agendadas" add constraint "mensagens_agendadas_cliente_id_fkey" FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE SET NULL;
@@ -1462,10 +1713,15 @@ alter table public."ofertas" add constraint "ofertas_contato_id_fkey" FOREIGN KE
 alter table public."ofertas" add constraint "ofertas_origem_oferta_id_fkey" FOREIGN KEY (origem_oferta_id) REFERENCES ofertas(id) ON DELETE SET NULL;
 alter table public."ofertas" add constraint "ofertas_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."oportunidades_log" add constraint "oportunidades_log_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+alter table public."organization_members" add constraint "organization_members_organization_id_fkey" FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE;
+alter table public."organization_members" add constraint "organization_members_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+alter table public."organizations" add constraint "organizations_owner_user_id_fkey" FOREIGN KEY (owner_user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."parcelas_crediario" add constraint "parcelas_crediario_crediario_id_fkey" FOREIGN KEY (crediario_id) REFERENCES crediario(id) ON DELETE CASCADE;
 alter table public."parcelas_crediario" add constraint "parcelas_crediario_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."push_subscriptions" add constraint "push_subscriptions_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 alter table public."relatorios_semanais" add constraint "relatorios_semanais_user_id_fkey" FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+alter table public."role_permissions" add constraint "role_permissions_permission_fkey" FOREIGN KEY (permission) REFERENCES permissions(nome) ON DELETE CASCADE;
+alter table public."role_permissions" add constraint "role_permissions_role_fkey" FOREIGN KEY (role) REFERENCES roles(nome) ON DELETE CASCADE;
 alter table public."vendas" add constraint "vendas_caixa_id_fkey" FOREIGN KEY (caixa_id) REFERENCES caixas(id);
 alter table public."vendas" add constraint "vendas_cliente_id_fkey" FOREIGN KEY (cliente_id) REFERENCES clientes(id) ON DELETE SET NULL;
 alter table public."vendas" add constraint "vendas_contato_id_fkey" FOREIGN KEY (contato_id) REFERENCES whatsapp_contatos(id) ON DELETE SET NULL;
@@ -1476,6 +1732,7 @@ alter table public."whatsapp_contatos" add constraint "whatsapp_contatos_user_id
 alter table public."whatsapp_mensagens" add constraint "whatsapp_mensagens_contato_id_fkey" FOREIGN KEY (contato_id) REFERENCES whatsapp_contatos(id) ON DELETE CASCADE;
 
 -- RLS ligado em todas as tabelas public
+alter table public."admin_audit_logs" enable row level security;
 alter table public."agente_auditoria" enable row level security;
 alter table public."agente_conversa_estado" enable row level security;
 alter table public."agente_logs" enable row level security;
@@ -1486,6 +1743,7 @@ alter table public."agentes" enable row level security;
 alter table public."alertas_estoque" enable row level security;
 alter table public."aniversario_cupons" enable row level security;
 alter table public."app_erros" enable row level security;
+alter table public."assinatura_eventos" enable row level security;
 alter table public."assinaturas" enable row level security;
 alter table public."atendimento_escalacoes" enable row level security;
 alter table public."biblioteca_fotos" enable row level security;
@@ -1508,78 +1766,126 @@ alter table public."eventos" enable row level security;
 alter table public."gerente_mensagens" enable row level security;
 alter table public."inteligencia_acoes" enable row level security;
 alter table public."loja_config" enable row level security;
+alter table public."loja_segredos" enable row level security;
 alter table public."marcas" enable row level security;
 alter table public."mensagens_agendadas" enable row level security;
 alter table public."metas" enable row level security;
 alter table public."notas_fiscais" enable row level security;
 alter table public."ofertas" enable row level security;
 alter table public."oportunidades_log" enable row level security;
+alter table public."organization_members" enable row level security;
+alter table public."organizations" enable row level security;
 alter table public."parcelas_crediario" enable row level security;
+alter table public."permissions" enable row level security;
 alter table public."push_subscriptions" enable row level security;
+alter table public."rate_limit_buckets" enable row level security;
 alter table public."relatorios_semanais" enable row level security;
+alter table public."role_permissions" enable row level security;
+alter table public."roles" enable row level security;
+alter table public."uso_mensal" enable row level security;
 alter table public."vendas" enable row level security;
 alter table public."whatsapp_contatos" enable row level security;
 alter table public."whatsapp_mensagens" enable row level security;
 
 -- Policies (public + storage.objects), exatamente como produção
-create policy "user_conversa_estado" on public."agente_conversa_estado" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_agente_logs" on public."agente_logs" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_sugestoes" on public."agente_sugestoes" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_tarefas" on public."agente_tarefas" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_agentes" on public."agentes" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "owner" on public."aniversario_cupons" for all to public using (user_id = auth.uid());
+create policy "user_conversa_estado" on public."agente_conversa_estado" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_agente_logs" on public."agente_logs" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_sugestoes" on public."agente_sugestoes" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_tarefas" on public."agente_tarefas" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_agentes" on public."agentes" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "alertas membership" on public."alertas_estoque" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_own_alertas" on public."alertas_estoque" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "owner" on public."aniversario_cupons" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "assinatura_eventos own select" on public."assinatura_eventos" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
 create policy "assinatura own select" on public."assinaturas" for select to public using (auth.uid() = user_id);
-create policy "user_escalacoes" on public."atendimento_escalacoes" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "users own biblioteca_fotos" on public."biblioteca_fotos" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users manage own caixas" on public."caixas" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "user_campanha_leads" on public."campanha_leads" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_campanhas" on public."campanhas" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "owner" on public."chat_ia_mensagens" for all to public using (user_id = auth.uid());
-create policy "user_cliente_creditos" on public."cliente_creditos" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "Users manage own clientes" on public."clientes" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "user_own_clube_membros" on public."clube_membros" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_own_clube_pedidos" on public."clube_pedidos" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_own_conhecimento" on public."conhecimento" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_contato_insights" on public."contato_insights" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_crediario" on public."crediario" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_crediario_pagamentos" on public."crediario_pagamentos" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_disparo_template_envios" on public."disparo_template_envios" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_disparo_templates" on public."disparo_templates" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "Users manage own estoque" on public."estoque" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users manage own eventos" on public."eventos" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "user_gerente_msgs" on public."gerente_mensagens" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "owner" on public."inteligencia_acoes" for all to public using (user_id = auth.uid());
-create policy "user_loja_config" on public."loja_config" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "Users manage own marcas" on public."marcas" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "user_mensagens_agendadas" on public."mensagens_agendadas" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "owner" on public."metas" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "user_own_metas" on public."metas" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "nf own" on public."notas_fiscais" for select to public using (auth.uid() = user_id);
-create policy "ofertas_rls" on public."ofertas" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "oplog own delete" on public."oportunidades_log" for delete to public using (auth.uid() = user_id);
-create policy "oplog own insert" on public."oportunidades_log" for insert to public with check (auth.uid() = user_id);
-create policy "oplog own select" on public."oportunidades_log" for select to public using (auth.uid() = user_id);
-create policy "user_parcelas_crediario" on public."parcelas_crediario" for all to public using (user_id = auth.uid()) with check (user_id = auth.uid());
+create policy "user_escalacoes" on public."atendimento_escalacoes" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "users own biblioteca_fotos" on public."biblioteca_fotos" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own caixas delete" on public."caixas" for delete to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "Users manage own caixas insert" on public."caixas" for insert to authenticated with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own caixas select" on public."caixas" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own caixas update" on public."caixas" for update to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_campanha_leads" on public."campanha_leads" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_campanhas" on public."campanhas" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "owner" on public."chat_ia_mensagens" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_cliente_creditos delete" on public."cliente_creditos" for delete to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "user_cliente_creditos insert" on public."cliente_creditos" for insert to authenticated with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_cliente_creditos select" on public."cliente_creditos" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_cliente_creditos update" on public."cliente_creditos" for update to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own clientes" on public."clientes" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_own_clube_membros" on public."clube_membros" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_own_clube_pedidos" on public."clube_pedidos" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_own_conhecimento" on public."conhecimento" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_contato_insights" on public."contato_insights" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_crediario delete" on public."crediario" for delete to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "user_crediario insert" on public."crediario" for insert to authenticated with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_crediario select" on public."crediario" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_crediario update" on public."crediario" for update to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_crediario_pagamentos" on public."crediario_pagamentos" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_disparo_template_envios" on public."disparo_template_envios" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_disparo_templates" on public."disparo_templates" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own estoque" on public."estoque" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own eventos" on public."eventos" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_gerente_msgs" on public."gerente_mensagens" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "owner" on public."inteligencia_acoes" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_loja_config delete" on public."loja_config" for delete to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text]));
+create policy "user_loja_config insert" on public."loja_config" for insert to authenticated with check (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text]));
+create policy "user_loja_config select" on public."loja_config" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_loja_config update" on public."loja_config" for update to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text])) with check (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text]));
+create policy "Users manage own marcas" on public."marcas" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_mensagens_agendadas" on public."mensagens_agendadas" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "owner" on public."metas" for all to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text])) with check (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "user_own_metas" on public."metas" for all to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text])) with check (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "nf own" on public."notas_fiscais" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "ofertas_rls" on public."ofertas" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "oplog own delete" on public."oportunidades_log" for delete to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "oplog own insert" on public."oportunidades_log" for insert to authenticated with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "oplog own select" on public."oportunidades_log" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "members select" on public."organization_members" for select to authenticated using ((user_id = auth.uid()) OR (EXISTS ( SELECT 1
+   FROM organizations o
+  WHERE ((o.id = organization_members.organization_id) AND ((o.owner_user_id = auth.uid()) OR eh_membro_da_loja(o.owner_user_id))))));
+create policy "org member select" on public."organizations" for select to authenticated using ((owner_user_id = auth.uid()) OR eh_membro_da_loja(owner_user_id));
+create policy "user_parcelas_crediario delete" on public."parcelas_crediario" for delete to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "user_parcelas_crediario insert" on public."parcelas_crediario" for insert to authenticated with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_parcelas_crediario select" on public."parcelas_crediario" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "user_parcelas_crediario update" on public."parcelas_crediario" for update to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "permissions select" on public."permissions" for select to authenticated using true;
 create policy "push own delete" on public."push_subscriptions" for delete to public using (auth.uid() = user_id);
 create policy "push own insert" on public."push_subscriptions" for insert to public with check (auth.uid() = user_id);
 create policy "push own select" on public."push_subscriptions" for select to public using (auth.uid() = user_id);
 create policy "push own update" on public."push_subscriptions" for update to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users manage own vendas" on public."vendas" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users own contatos" on public."whatsapp_contatos" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users own mensagens" on public."whatsapp_mensagens" for all to public using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "relatorios membership" on public."relatorios_semanais" for select to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "user_own_relatorios" on public."relatorios_semanais" for all to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text])) with check (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "role_permissions select" on public."role_permissions" for select to authenticated using true;
+create policy "roles select" on public."roles" for select to authenticated using true;
+create policy "uso_mensal own select" on public."uso_mensal" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own vendas delete" on public."vendas" for delete to authenticated using (papel_na_loja(user_id) = ANY (ARRAY['owner'::text, 'admin'::text, 'manager'::text]));
+create policy "Users manage own vendas insert" on public."vendas" for insert to authenticated with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own vendas select" on public."vendas" for select to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users manage own vendas update" on public."vendas" for update to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users own contatos" on public."whatsapp_contatos" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
+create policy "Users own mensagens" on public."whatsapp_mensagens" for all to authenticated using ((auth.uid() = user_id) OR eh_membro_da_loja(user_id)) with check ((auth.uid() = user_id) OR eh_membro_da_loja(user_id));
 create policy "biblioteca delete da propria loja" on storage."objects" for delete to authenticated using ((bucket_id = 'biblioteca'::text) AND (((storage.foldername(name))[1] = (auth.uid())::text) OR ((storage.foldername(name))[2] = (auth.uid())::text)));
 create policy "biblioteca leitura da propria loja" on storage."objects" for select to authenticated using ((bucket_id = 'biblioteca'::text) AND (((storage.foldername(name))[1] = (auth.uid())::text) OR ((storage.foldername(name))[2] = (auth.uid())::text)));
+create policy "biblioteca membro delete" on storage."objects" for delete to authenticated using ((bucket_id = 'biblioteca'::text) AND eh_membro_da_loja_texto((storage.foldername(name))[1]));
+create policy "biblioteca membro insert" on storage."objects" for insert to authenticated with check ((bucket_id = 'biblioteca'::text) AND eh_membro_da_loja_texto((storage.foldername(name))[1]));
+create policy "biblioteca membro select" on storage."objects" for select to authenticated using ((bucket_id = 'biblioteca'::text) AND eh_membro_da_loja_texto((storage.foldername(name))[1]));
+create policy "biblioteca membro update" on storage."objects" for update to authenticated using ((bucket_id = 'biblioteca'::text) AND eh_membro_da_loja_texto((storage.foldername(name))[1])) with check ((bucket_id = 'biblioteca'::text) AND eh_membro_da_loja_texto((storage.foldername(name))[1]));
 create policy "biblioteca update da propria loja" on storage."objects" for update to authenticated using ((bucket_id = 'biblioteca'::text) AND (((storage.foldername(name))[1] = (auth.uid())::text) OR ((storage.foldername(name))[2] = (auth.uid())::text))) with check ((bucket_id = 'biblioteca'::text) AND (((storage.foldername(name))[1] = (auth.uid())::text) OR ((storage.foldername(name))[2] = (auth.uid())::text)));
 create policy "biblioteca upload da propria loja" on storage."objects" for insert to authenticated with check ((bucket_id = 'biblioteca'::text) AND (((storage.foldername(name))[1] = (auth.uid())::text) OR ((storage.foldername(name))[2] = (auth.uid())::text)));
 create policy "cert dono apaga" on storage."objects" for delete to public using ((bucket_id = 'certificados'::text) AND ((storage.foldername(name))[1] = (auth.uid())::text));
 create policy "cert dono atualiza" on storage."objects" for update to public using ((bucket_id = 'certificados'::text) AND ((storage.foldername(name))[1] = (auth.uid())::text));
 create policy "cert dono grava" on storage."objects" for insert to public with check ((bucket_id = 'certificados'::text) AND ((storage.foldername(name))[1] = (auth.uid())::text));
 create policy "cert dono le" on storage."objects" for select to public using ((bucket_id = 'certificados'::text) AND ((storage.foldername(name))[1] = (auth.uid())::text));
+create policy "conversas membro delete" on storage."objects" for delete to authenticated using ((bucket_id = 'conversas'::text) AND eh_membro_da_loja_texto((storage.foldername(name))[1]));
+create policy "conversas membro insert" on storage."objects" for insert to authenticated with check ((bucket_id = 'conversas'::text) AND eh_membro_da_loja_texto((storage.foldername(name))[1]));
+create policy "conversas membro select" on storage."objects" for select to authenticated using ((bucket_id = 'conversas'::text) AND eh_membro_da_loja_texto((storage.foldername(name))[1]));
 
--- Grants: reproduz o estado pós-Fase 3. anon/authenticated só têm DML
--- (protegido por RLS); TRUNCATE/REFERENCES/TRIGGER/MAINTAIN revogados.
--- Tabelas só-service_role (agente_auditoria, agente_venda_rascunhos)
--- não recebem grant nenhum para anon/authenticated.
+-- Grants exatamente como produção pós-Fase 5 (RLS é a barreira;
+-- 0 policies para anon). Tabelas deny-all/sem policy:
+-- admin_audit_logs, agente_auditoria, agente_venda_rascunhos,
+-- app_erros, loja_segredos, rate_limit_buckets.
+grant delete, insert, references, select, trigger, truncate, update on table public."admin_audit_logs" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."admin_audit_logs" to service_role'; end if; end $$;
 grant delete, insert, references, select, trigger, truncate, update on table public."agente_auditoria" to service_role;
 do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."agente_auditoria" to service_role'; end if; end $$;
 grant delete, insert, select, update on table public."agente_conversa_estado" to anon;
@@ -1616,6 +1922,10 @@ grant delete, insert, select, update on table public."app_erros" to anon;
 grant delete, insert, select, update on table public."app_erros" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."app_erros" to service_role;
 do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."app_erros" to service_role'; end if; end $$;
+grant delete, insert, select, update on table public."assinatura_eventos" to anon;
+grant delete, insert, select, update on table public."assinatura_eventos" to authenticated;
+grant delete, insert, references, select, trigger, truncate, update on table public."assinatura_eventos" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."assinatura_eventos" to service_role'; end if; end $$;
 grant delete, insert, select, update on table public."assinaturas" to anon;
 grant delete, insert, select, update on table public."assinaturas" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."assinaturas" to service_role;
@@ -1703,6 +2013,8 @@ grant delete, insert, select, update on table public."loja_config" to anon;
 grant delete, insert, select, update on table public."loja_config" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."loja_config" to service_role;
 do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."loja_config" to service_role'; end if; end $$;
+grant delete, insert, references, select, trigger, truncate, update on table public."loja_segredos" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."loja_segredos" to service_role'; end if; end $$;
 grant delete, insert, select, update on table public."marcas" to anon;
 grant delete, insert, select, update on table public."marcas" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."marcas" to service_role;
@@ -1727,18 +2039,44 @@ grant delete, insert, select, update on table public."oportunidades_log" to anon
 grant delete, insert, select, update on table public."oportunidades_log" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."oportunidades_log" to service_role;
 do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."oportunidades_log" to service_role'; end if; end $$;
+grant delete, insert, select, update on table public."organization_members" to anon;
+grant delete, insert, select, update on table public."organization_members" to authenticated;
+grant delete, insert, references, select, trigger, truncate, update on table public."organization_members" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."organization_members" to service_role'; end if; end $$;
+grant delete, insert, select, update on table public."organizations" to anon;
+grant delete, insert, select, update on table public."organizations" to authenticated;
+grant delete, insert, references, select, trigger, truncate, update on table public."organizations" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."organizations" to service_role'; end if; end $$;
 grant delete, insert, select, update on table public."parcelas_crediario" to anon;
 grant delete, insert, select, update on table public."parcelas_crediario" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."parcelas_crediario" to service_role;
 do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."parcelas_crediario" to service_role'; end if; end $$;
+grant delete, insert, select, update on table public."permissions" to anon;
+grant delete, insert, select, update on table public."permissions" to authenticated;
+grant delete, insert, references, select, trigger, truncate, update on table public."permissions" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."permissions" to service_role'; end if; end $$;
 grant delete, insert, select, update on table public."push_subscriptions" to anon;
 grant delete, insert, select, update on table public."push_subscriptions" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."push_subscriptions" to service_role;
 do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."push_subscriptions" to service_role'; end if; end $$;
+grant delete, insert, references, select, trigger, truncate, update on table public."rate_limit_buckets" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."rate_limit_buckets" to service_role'; end if; end $$;
 grant delete, insert, select, update on table public."relatorios_semanais" to anon;
 grant delete, insert, select, update on table public."relatorios_semanais" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."relatorios_semanais" to service_role;
 do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."relatorios_semanais" to service_role'; end if; end $$;
+grant delete, insert, select, update on table public."role_permissions" to anon;
+grant delete, insert, select, update on table public."role_permissions" to authenticated;
+grant delete, insert, references, select, trigger, truncate, update on table public."role_permissions" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."role_permissions" to service_role'; end if; end $$;
+grant delete, insert, select, update on table public."roles" to anon;
+grant delete, insert, select, update on table public."roles" to authenticated;
+grant delete, insert, references, select, trigger, truncate, update on table public."roles" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."roles" to service_role'; end if; end $$;
+grant delete, insert, select, update on table public."uso_mensal" to anon;
+grant delete, insert, select, update on table public."uso_mensal" to authenticated;
+grant delete, insert, references, select, trigger, truncate, update on table public."uso_mensal" to service_role;
+do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."uso_mensal" to service_role'; end if; end $$;
 grant delete, insert, select, update on table public."vendas" to anon;
 grant delete, insert, select, update on table public."vendas" to authenticated;
 grant delete, insert, references, select, trigger, truncate, update on table public."vendas" to service_role;
@@ -1753,7 +2091,8 @@ grant delete, insert, references, select, trigger, truncate, update on table pub
 do $$ begin if current_setting('server_version_num')::int >= 170000 then execute 'grant maintain on table public."whatsapp_mensagens" to service_role'; end if; end $$;
 
 -- Buckets de storage (estrutura apenas, nenhum arquivo)
-insert into storage.buckets (id, name, public, file_size_limit) values ('biblioteca', 'biblioteca', true, 52428800) on conflict (id) do update set public = excluded.public, file_size_limit = excluded.file_size_limit;
-insert into storage.buckets (id, name, public, file_size_limit) values ('certificados', 'certificados', false, null) on conflict (id) do update set public = excluded.public, file_size_limit = excluded.file_size_limit;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('biblioteca', 'biblioteca', true, 52428800, null) on conflict (id) do update set public = excluded.public, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('certificados', 'certificados', false, null, null) on conflict (id) do update set public = excluded.public, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('conversas', 'conversas', false, 52428800, array['image/jpeg','image/png','image/webp','image/gif','video/mp4','video/3gpp','audio/ogg','audio/mpeg','audio/mp4','audio/aac','audio/amr','application/pdf','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','text/plain']) on conflict (id) do update set public = excluded.public, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
 
 commit;

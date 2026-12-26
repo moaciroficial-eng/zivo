@@ -30,9 +30,9 @@ do primeiro lojista externo, pelo backup — ver
 1. Supabase → New project: nome **`terny-teste`**, região
    **sa-east-1**, senha forte guardada no cofre (nunca em chat/PR).
 2. Avisar o ref do projeto novo (o ref é público, aparece na URL).
-3. A Muse aplica, **só no teste**: `supabase/baseline/schema.sql` +
-   migration `20261226000002` + seed loja A/B fictício +
-   `tests/db/isolamento.sql` (prova com 2 lojas).
+3. A Muse aplica, **só no teste**: `supabase/baseline/schema.sql`
+   (54 tabelas, pós-Fase 5 — sem replayar migration antiga) + seed
+   loja A/B fictício + `tests/db/isolamento.sql` (prova com 2 lojas).
 4. Vercel → projeto `zivo` → Settings → Environment Variables:
    criar **somente no escopo Preview** (nunca Production):
    `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
@@ -46,24 +46,25 @@ do primeiro lojista externo, pelo backup — ver
    vermelha volta) e/ou apagar o projeto `terny-teste`.
 
 Enquanto o projeto não existe, a prova de isolamento roda no job
-**banco** do CI (Postgres 17 descartável: stub + baseline + drift +
+**banco** do CI (Postgres 17 descartável: stub + baseline +
 `tests/db/isolamento.sql`) e foi executada localmente em 2026-12-26
-com resultado **ISOLAMENTO OK**.
+com resultado **ISOLAMENTO OK** (baseline de 44 tabelas; a de 54
+aguarda CI/teste).
 
 ## Legado Z-API / Evolution (correção do Moacir, 2026-12-26)
 
 O atendimento hoje é **só a API oficial da Meta** (WhatsApp Cloud
 API). Z-API e Evolution são **legado removível**, não fallback ativo:
 
-- Código/envs `ZAPI_*` e `EVOLUTION_*` podem sair em PR próprio da
-  frente de backend, com prova de que nada legítimo chama (a rota
-  debug da Evolution já foi removida na Fase 3).
-- **Envs de produção não são removidas sem o Moacir** (painel/decisão
-  dele): limpeza pronta = apagar `EVOLUTION_API_KEY`,
-  `EVOLUTION_API_URL`, `EVOLUTION_INSTANCE`, `ZAPI_CLIENT_TOKEN`,
-  `ZAPI_INSTANCE_ID`, `ZAPI_TOKEN`, `ZAPI_WEBHOOK_TOKEN` da Vercel
-  depois que o código legado sair, conferindo que o atendimento
-  Meta segue respondendo.
+- Código legado **já removido** (Fase 4, mergeado; grep na main só
+  acha o teste de ausência). Restam as envs.
+- **Envs aguardando remoção no painel** (conector Vercel não apaga
+  env; passo exato em `deploy.md`): `EVOLUTION_API_KEY`,
+  `EVOLUTION_API_URL`, `EVOLUTION_INSTANCE` (Production+Preview),
+  `ZAPI_CLIENT_TOKEN`, `ZAPI_INSTANCE_ID`, `ZAPI_TOKEN`,
+  `ZAPI_WEBHOOK_TOKEN` (Production). Conferido em 2026-12-26 só por
+  nome/alvo, sem ler valores. Depois de apagar, conferir que o
+  atendimento Meta segue respondendo.
 - A rotação pendente do incidente C-04 é **só da credencial Meta**,
   aguardando janela combinada com o Moacir (pode derrubar o
   atendimento durante a troca). Token Z-API histórico no `raw` já foi
